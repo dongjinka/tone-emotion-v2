@@ -1,0 +1,163 @@
+# v2 설정, 입력 조건 P2 (1->3 어댑터, 보조 조건). 설계 기준은 docs/design.md다.
+# configs/v2_p1.yaml과는 input.channel_mode 한 줄만 다르다.
+# A와 B는 이 파일 하나를 함께 쓴다. 손실과 B의 projection head 말고는 두 모델에 같은 값을 쓴다 (design.md 5절).
+# audio와 features 절은 캐시의 전처리 설정 해시(feature_config_sha256)에 들어가므로 v1 값 그대로 둔다.
+# 학습 루프(src/train.py)는 시작할 때 input, model, loss, augment, optimizer, scheduler, training, diagnostics, runtime,
+# runs의 이름과 값이 지원하는 것인지 확인하고, 다르면 학습하지 않고 멈춘다 (종료 코드 2).
+# 실행 하나의 seed는 명령행 --seed로 주며 training.seeds 가운데 하나여야 한다.
+
+data:
+  root_env: DATA_ROOT          # 데이터 루트를 바꾸는 환경변수
+  root_default: ../data        # 환경변수가 없을 때 저장소 기준 상대 경로
+  manifest: manifests/crema_voice_perceived_manifest.csv
+  manifest_meta: manifests/manifest_meta.json
+  folds_dir: manifests/folds
+  fold_file: fold_{}.json
+  n_folds: 5
+  n_speakers: 91
+  n_clips: 6783
+  soft_labels: manifests/soft_labels.csv            # scripts/build_soft_labels.py가 만든다 (design.md 2절)
+  soft_labels_meta: manifests/soft_labels_meta.json # 원본과 manifest의 sha256, 집계 규칙, 개수
+
+labels:                        # VoiceVote 코드 순서 = label_id = soft label 열 순서
+  codes: [A, D, F, H, N, S]
+  class_names: [anger, disgust, fear, happiness, neutral, sadness]
+  num_classes: 6
+
+audio:                         # WAV 읽기. 리샘플링, VAD, 공백 제거, 음량과 peak 정규화는 하지 않는다
+  sample_rate: 16000
+  channels: 1
+  sample_width: 2              # 16-bit PCM
+  int16_scale: 32768.0         # int16 / 이 값 = float32 파형
+  max_seconds: 4.5
+  max_samples: 72000           # 넘으면 앞에서부터 이만큼만 쓴다. 짧으면 파형을 패딩하지 않는다
+
+features:                      # log-mel. torchaudio.transforms.MelSpectrogram 기본 정의와 같게 직접 구현한다
+  n_fft: 1024
+  win_length: 400
+  hop_length: 160
+  n_mels: 128
+  f_min: 0.0
+  f_max: 8000.0
+  power: 2.0
+  window: hann_periodic        # torch.hann_window(win_length), n_fft 길이로 가운데 0 채움
+  center: true
+  pad_mode: reflect
+  normalized: false
+  onesided: true
+  mel_scale: htk               # 2595 * log10(1 + f / 700)
+  mel_norm: null               # 필터 정규화 없음
+  log_multiplier: 10.0         # 10 * log10(mel.clamp_min(log_floor)). 발화별 최댓값 기준(ref=max)은 쓰지 않는다
+  log_floor: 1.0e-10
+  real_frame_rule: stft_output   # log-mel 출력 프레임 전부가 실제 프레임. n_real = 출력 shape[-1] = L // hop + 1
+  n_frames: 451                # 모델 입력 프레임 수 = max_samples // hop_length + 1
+  dtype: float32
+
+normalization:                 # fold train clip의 실제 프레임만으로 계산한 전역 scalar 평균과 표준편차 하나씩
+  source: fold_train_real_frames
+  per_mel_bin: false
+  ddof: 0
+  pad_value: 0.0               # 정규화한 뒤 부족한 프레임을 오른쪽에 이 값으로 채운다. Dataset은 1채널 [1, 128, 451]을 낸다
+
+input:                         # 1채널 입력을 ResNet18의 3채널로 바꾸는 방법 (design.md 3절). P1과 P2는 이 값만 다르다
+  channel_mode: adapter        # replicate(P1, 단순 복제) 또는 adapter(P2, Conv2d 1->3 3x3 padding 1, 항등 초기값)
+
+cache:
+  dir_env: LOGMEL_CACHE_DIR    # 캐시 위치를 바꾸는 환경변수
+  dir: outputs/cache/logmel    # 환경변수가 없을 때 저장소 기준 경로. 정규화 전 log-mel(실제 프레임만). .gitignore에 있다
+  stage1_dir: outputs/stage1   # fold별 정규화 통계
+
+model:
+  backbone: resnet18           # torchvision. fc는 쓰지 않는다. layer4 출력 [B, 512, 4, 15]에서 마스킹 풀링
+  pretrained: true             # true면 ResNet18_Weights.IMAGENET1K_V1, false면 weights=None (smoke와 테스트는 --no-pretrained)
+  feature_dim: 512
+  num_classes: 6
+  pooling: masked_mean         # 주파수 4칸 전부와 시간 앞쪽 L = ceil(n_real / pool_time_stride)칸만 평균 (design.md 3절)
+  pool_time_stride: 32         # ResNet18의 시간 축 전체 stride. 451 프레임이면 layer4 시간 칸 15 = ceil(451 / 32)
+  projection_hidden: 256       # B에만. Linear(512, 256), ReLU, Linear(256, 128), L2 정규화
+  projection_dim: 128
+  projection_init_stream: projection_head   # B의 projection head 초기화용 전용 Generator의 seed를 학습 seed와 이 이름에서 만든다
+
+loss:
+  target: soft                 # A와 B 모두 soft target CE. q는 data.soft_labels (design.md 4절)
+  lambda_sac: 0.1              # B: soft CE + lambda_sac * SAC
+  temperature: 0.1
+  sac_labels: voice_vote       # SAC의 감정은 VoiceVote 다수결 라벨(label_id)
+  sac_float32: true            # SAC는 임베딩을 float32로 바꿔 계산한다
+
+augment:                       # 학습 batch에만. 정규화한 입력의 실제 구간에 적용한다 (design.md 5절)
+  name: specaugment
+  freq_masks: 2
+  freq_max_width: 15           # 폭은 0~이 값 bin에서 균등
+  time_masks: 2
+  time_max_width: 40           # 폭은 0~min(time_max_width, floor(time_max_ratio * n_real)) 프레임에서 균등
+  time_max_ratio: 0.2
+  mask_value: 0.0
+  rng_stream: specaugment      # 전용 Generator의 seed를 학습 seed와 "{이 이름}/fold_{f}/epoch_{e}/step_{s}"에서 만든다
+
+sampler:
+  n_speakers: 6
+  n_emotions: 4
+  fallback: [[6, 3], [6, 2], [4, 3], [4, 2]]   # 목표 구성을 못 만들 때 이 순서로 줄인다 (화자 수, 감정 수)
+  min_speakers: 2
+  min_emotions: 2              # epoch당 step 수는 ceil(train clip 수 / 24)
+  stop_min_batch_size: 18      # 학습 batch의 stop_min_fraction 이상이 이 크기 이상이고 모든 anchor가 유효해야 한다
+  stop_min_fraction: 0.9
+  batch_plans_dir: manifests/batch_plans
+  plan_epochs: 45              # 고정된 plan 파일의 epoch 수 (v1에서 만들었다). 학습은 앞 training.epochs개만 쓴다
+  rng_stream: batch_plan       # batch plan 전용 random.Random의 seed를 학습 seed와 "{이 이름}/fold_{fold_id}"에서 만든다
+  speaker_order: reuse_aware   # 화자 선택 규칙 (plan을 만든 규칙)
+  speaker_band_width: 4        # reuse_aware에서 같은 순위로 보는 화자 출현 수의 폭
+
+optimizer:
+  name: AdamW
+  lr_backbone: 1.0e-4          # 백본 (P2의 어댑터 포함)
+  lr_heads: 1.0e-3             # 분류 헤드와 projection head
+  weight_decay: 1.0e-4
+
+scheduler:                     # step 단위. 두 파라미터 그룹에 같은 배율
+  name: warmup_cosine          # 배율 f(s) = (s + 1) / W (s < W), 이후 0.5 * (1 + cos(pi * (s - W) / (S - W))). s는 0부터
+  warmup_epochs: 2             # W = warmup_epochs x epoch당 step 수, S = training.epochs x epoch당 step 수
+
+training:
+  epochs: 20                   # early stopping을 쓰지 않는다
+  early_stopping: false
+  checkpoint_metric: val_macro_f1   # VoiceVote 라벨 기준. 동률이면 앞 epoch
+  precision: float32           # A와 B 모두 FP32. autocast와 GradScaler를 쓰지 않는다
+  seeds: [2026, 2027, 2028]    # 학습 seed. batch plan도 이 값으로 만들었다
+
+diagnostics:                   # 기록 전용. 판정과 선택에 쓰지 않는다 (design.md 7절)
+  saturation_margin: 0.01      # anchor 손실이 ln|P(i)| + 이 값보다 작으면 포화
+  val_batches_stream: val_diagnostic_batches   # val 고정 batch의 random.Random seed를 학습 seed와 "{이 이름}/fold_{f}"에서 만든다
+
+runtime:
+  torch_threads: 1             # 로컬 Mac에서는 CPU만 쓰고 스레드 1개
+  num_workers: 0
+  eval_batch_size: 64          # val DataLoader의 batch 크기 (순서대로 읽는다)
+  cudnn_deterministic: true    # torch.backends.cudnn.deterministic
+  cudnn_benchmark: false       # torch.backends.cudnn.benchmark
+  seed_stream: train_loop      # random, numpy, torch, DataLoader의 seed를 학습 seed와 "{이 이름}/{용도}"에서 만든다
+
+evaluation:                    # 평가 (design.md 8절). 학습 전에 정한 값이다
+  bootstrap_resamples: 10000   # 화자를 cluster 단위로 다시 뽑는 횟수 (95% 신뢰구간)
+  bootstrap_seed: 2026         # bootstrap 난수 seed
+  meld_max_seconds: 4.5        # MELD 발화도 CREMA-D와 같이 앞에서부터 4.5초만 쓴다. 잘린 발화 수를 보고한다
+  ci_level: 0.95               # 신뢰구간 수준
+  ci_method: percentile        # bootstrap 분포의 (1 - ci_level) / 2, (1 + ci_level) / 2 백분위수 (numpy.percentile linear)
+  primary_metric: macro_f1     # 주 지표: seed별 pooled OOF 값의 B - A를 seed 평균한 값
+  s1_min_agreement: 0.5        # 민감도 표본 S1 = agreement가 이 값 이상. 평가 뒤 지표 계산에서만 읽는다
+  dir: evaluation              # 평가 산출물 위치 <runs dir>/<run group>/<이 이름>/
+  meld_list: manifests/meld_test_eval_list.csv    # MELD test 평가 목록 (scripts/build_meld_list.py가 만든다)
+  meld_meta: manifests/meld_test_eval_meta.json   # 그 목록의 재현 정보와 sha256
+  meld_label_map: {anger: anger, disgust: disgust, fear: fear, joy: happiness, neutral: neutral, sadness: sadness}
+  meld_excluded_labels: [surprise]                # 6감정 라벨 공간 밖이라 평가 목록에서 뺀다
+  meld_cache_dir: outputs/cache/meld_logmel       # MELD 정규화 전 log-mel 캐시 (CREMA-D와 같은 규칙, .gitignore 안)
+  meld_cache_dir_env: MELD_LOGMEL_CACHE_DIR       # MELD 캐시 위치를 바꾸는 환경변수
+  meld_bootstrap_unit: dialogue_id   # MELD 신뢰구간의 cluster 단위. 대화 단위로 다시 뽑는다
+
+stage4:                        # 본 실행 운영 (design.md 10절 단계 4)
+  pair_timeout_seconds: 1800   # A와 B 한 쌍의 시간 상한. run_pair.py --timeout-seconds로 넘긴다
+
+runs:                          # 실행 기록 위치. 실행 폴더는 <dir>/<run group>/fold{f}_seed{s}_{A 또는 B}/
+  dir: outputs/runs            # 환경변수가 없을 때 저장소 기준 경로
+  dir_env: RUNS_DIR            # 실행 기록 위치를 바꾸는 환경변수

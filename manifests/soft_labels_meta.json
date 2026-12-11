@@ -1,0 +1,68 @@
+{
+ "format": "crema_voice_soft_labels_v1",
+ "note": "scripts/build_soft_labels.py가 만든다 (docs/design.md 2절). 시각과 절대 경로는 넣지 않는다",
+ "rules": [
+  "원본 CREMA-D/meta/finishedResponses.csv에서 queryType이 1(음성 단독)인 행만 쓴다",
+  "clipName마다 respEmo의 6감정 응답 수를 센다. 행은 모두 센다 (같은 평정자의 반복 응답 포함, 응답 시간으로 빼지 않는다)",
+  "p_c = 응답 수_c / n_votes. manifest의 clip만 manifest 순서로 쓴다",
+  "p는 소수점 아래 10자리 고정 표기",
+  "argmax는 같은 값이면 labels.codes 순서의 앞 감정이다"
+ ],
+ "codes": [
+  "A",
+  "D",
+  "F",
+  "H",
+  "N",
+  "S"
+ ],
+ "columns": [
+  "clip_id",
+  "n_votes",
+  "p_A",
+  "p_D",
+  "p_F",
+  "p_H",
+  "p_N",
+  "p_S"
+ ],
+ "source": {
+  "file": "CREMA-D/meta/finishedResponses.csv",
+  "sha256": "5eab9668f6adc2666b0179ae80553a50a5172dbc9812e582cd0ffa7bc0dd237e",
+  "query_type": 1
+ },
+ "manifest": {
+  "file": "manifests/crema_voice_perceived_manifest.csv",
+  "sha256": "150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b"
+ },
+ "outputs_sha256": {
+  "soft_labels.csv": "5b3d808163fd4d09b0e6f42e5c9e655795752292cfbd60ee408706d0e69c3a0b"
+ },
+ "counts": {
+  "n_clips": 6783,
+  "n_source_rows": 219688,
+  "n_voice_rows": 73254,
+  "n_voice_rows_used": 66808,
+  "n_voice_rows_other_clips": 6446,
+  "n_clips_argmax_differs_from_voice_vote": 119,
+  "n_clips_voice_vote_not_in_plurality": 23,
+  "n_clips_tied_plurality": 204,
+  "votes_min": 6,
+  "votes_mean": 9.849329205366358,
+  "votes_median": 10.0,
+  "votes_max": 12,
+  "mean_soft_label": {
+   "A": 0.1425773871483751,
+   "D": 0.1262870326227264,
+   "F": 0.11819066276165072,
+   "H": 0.06515454134870338,
+   "N": 0.4507299251438974,
+   "S": 0.09706045097464917
+  }
+ },
+ "count_notes": {
+  "n_clips_argmax_differs_from_voice_vote": "soft label의 argmax(같은 값이면 codes 순서의 앞)가 voice_vote와 다른 clip",
+  "n_clips_voice_vote_not_in_plurality": "voice_vote가 최다 응답 감정(동률이면 그 모두)에 들지 않는 clip",
+  "n_clips_tied_plurality": "최다 응답 감정이 둘 이상인 clip"
+ }
+}

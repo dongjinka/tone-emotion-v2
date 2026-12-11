@@ -1,0 +1,82 @@
+{
+ "note": "scripts/build_meld_list.py가 만든 MELD test 평가 목록의 재현 정보. 시각과 경로는 넣지 않는다",
+ "inputs_sha256": {
+  "MELD/labels/test_sent_emo.csv": "8d37103938f7067600839fe29d5a114a6cd1bcdafb75bec101e06464c5006888",
+  "splits/meld_test_sha256.txt": "4a94b84cd55763920f2ccd3580aeee15ce921e617a169606be9e5004daf59166",
+  "splits/exclusions_meld_test.csv": "e15977107098e91fe6a7065b17def55b59da1d481088a516aee92606a4f6d585"
+ },
+ "rules": {
+  "file": "dia{Dialogue_ID}_utt{Utterance_ID}.wav (데이터 루트 기준 MELD/test_audio)",
+  "label_map": {
+   "anger": "anger",
+   "disgust": "disgust",
+   "fear": "fear",
+   "joy": "happiness",
+   "neutral": "neutral",
+   "sadness": "sadness"
+  },
+  "excluded_labels": [
+   "surprise"
+  ],
+  "label_id": {
+   "anger": 0,
+   "disgust": 1,
+   "fear": 2,
+   "happiness": 3,
+   "neutral": 4,
+   "sadness": 5
+  },
+  "exclusions": "splits/exclusions_meld_test.csv의 파일(무음, 과도한 길이, 같은 오디오 묶음 전체)",
+  "row_order": "Dialogue_ID, Utterance_ID 숫자 순",
+  "unit_columns": "dialogue_id와 meld_speaker(라벨 파일의 Speaker)는 bootstrap 단위 후보로만 남긴다. 추론에 넣지 않는다",
+  "columns": [
+   "clip_id",
+   "wav_path",
+   "dialogue_id",
+   "utterance_id",
+   "meld_speaker",
+   "meld_emotion",
+   "label_id",
+   "n_samples",
+   "duration_sec"
+  ],
+  "not_read": "MELD train과 dev, splits/counts.json"
+ },
+ "counts": {
+  "label_rows": 2610,
+  "excluded_label_space": 281,
+  "excluded_defects_in_label_space": 35,
+  "final": 2294,
+  "final_by_class": {
+   "anger": 338,
+   "disgust": 67,
+   "fear": 50,
+   "happiness": 393,
+   "neutral": 1242,
+   "sadness": 204
+  }
+ },
+ "length": {
+  "max_seconds": 4.5,
+  "max_samples": 72000,
+  "n_truncated": 497,
+  "n_truncated_by_class": {
+   "anger": 80,
+   "disgust": 21,
+   "fear": 20,
+   "happiness": 81,
+   "neutral": 238,
+   "sadness": 57
+  },
+  "n_shorter_than_0_5s": 71,
+  "seconds_min": 0.128,
+  "seconds_p50": 2.6453125,
+  "seconds_p90": 6.387193750000011,
+  "seconds_p99": 11.392,
+  "seconds_max": 16.7253125,
+  "note": "max_samples를 넘는 발화는 평가 때 앞에서부터 max_samples만 쓴다 (CREMA-D와 같은 규칙). 발화를 빼지 않는다"
+ },
+ "outputs_sha256": {
+  "meld_test_eval_list.csv": "e7193359bf40260487abdd245eb92b5edda7d8b107696812980023c033d8c112"
+ }
+}

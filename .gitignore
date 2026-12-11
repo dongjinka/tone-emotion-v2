@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+.DS_Store
+outputs/checkpoints/
+outputs/cache/
+*.pt
+*.pth
+wandb/
+outputs/audit/vad_test/

@@ -1,0 +1,96 @@
+# tone-emotion v2 설계 (2026-12-12 확정)
+
+이 문서가 v2의 유일한 설계 기준이다. 코드, 설정, 다른 문서가 이 문서와 다르면 이 문서를 따르고, 설계를 바꾸면 12절 변경 이력에 날짜, 이유, 근거를 적는다. 근거 조사는 `docs/research/`에 있다.
+
+## 1. 연구 질문과 가설
+- 연구 질문: Speaker-aware Contrastive(SAC) 손실을 CE에 더하면 처음 보는 화자에 대한 음성 감정 분류 성능이 좋아지는가.
+- 주 가설 H1: P1(단순 복제 입력)에서 B(CE + SAC)의 화자 단위 5-fold test Macro-F1이 A(CE)보다 높다.
+- 보조 질문 Q2: P2(1→3 어댑터 입력)에서도 B가 A보다 높은가.
+- 각 조건 안의 B−A만 본다. 입력 조건끼리(P2−P1)는 비교하지 않는다. SupCon 같은 다른 대조 손실은 넣지 않는다.
+- v1(저장소 `tone-emotion`, 커밋 `8e09ee3`)은 사전 등록 실험이고 v2는 그 결과를 본 뒤 만든 후속 실험이다. 보고할 때 둘을 구분한다. v1 결과: B−A −0.0114, 95% CI [−0.0224, −0.0006], 개선 미검출.
+
+## 2. 데이터와 분할 (v1에서 가져와 고정)
+- CREMA-D 음성 단독 지각 라벨 `VoiceVote`, clip 6,783개, 화자 91명, 6감정(A, D, F, H, N, S). 제외 규칙과 감사는 v1에서 끝났다 (`splits/exclusions_cremad.csv`).
+- 분할: 화자 단위 5-fold. fold마다 train, val, test 화자가 겹치지 않고 각 화자는 test에 한 번만 들어간다.
+- 아래 파일은 v1에서 그대로 가져왔고 손으로 고치지 않는다. 다시 만들 이유가 생기면 먼저 사용자에게 묻는다.
+
+| 파일 | sha256 |
+|---|---|
+| `manifests/crema_voice_perceived_manifest.csv` | `150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b` |
+| `manifests/folds/fold_0.json` | `2cddc9b957fce431ea182213e9670c601f7d67850c88efb72a92902370d58ae0` |
+| `manifests/folds/fold_1.json` | `4aa68c8ae3361d03c678e91f2d5b20bc68affa9d72250d782e5176eba80d441e` |
+| `manifests/folds/fold_2.json` | `c39d12607b94c268b97f302ba83d4eaf5999f41d3243b2a576943db24f3b5ee2` |
+| `manifests/folds/fold_3.json` | `32da1cd535d89baed969e4bb76c4bae2602c8d3ec597a49788cf19e1a9965c52` |
+| `manifests/folds/fold_4.json` | `45db04b589368e97f60129a0230b2376e80e41c60e91445d36d8e23279eec524` |
+| `manifests/meld_test_eval_list.csv` | `e7193359bf40260487abdd245eb92b5edda7d8b107696812980023c033d8c112` |
+| `outputs/stage1/norm_stats.json` | `70fa1c3e17189737a6781bf7268be612d48092339f9bbc93f30aecf044c7be9e` |
+
+- batch plan: `manifests/batch_plans/`(v1, 45 epoch 분량)의 앞 20 epoch만 쓴다. A와 B가 같은 파일을 읽는다.
+- soft label: `manifests/soft_labels.csv`. `../data/CREMA-D/meta/finishedResponses.csv`에서 queryType 1(음성 단독) 행만 골라 clip마다 respEmo 6감정의 비율을 낸다. 행은 모두 센다 (같은 평정자의 반복 응답도 그대로). `scripts/build_soft_labels.py`가 만들고 원본 sha256과 함께 meta를 남긴다. 다수결이 VoiceVote와 다른 clip 수를 meta에 적는다.
+
+## 3. 입력과 모델
+- 특징: 16 kHz, log-mel 128 bin, hop 160, 앞에서부터 4.5초(최대 451 프레임). 캐시는 실제 프레임만 담고, fold별 train 통계(실제 프레임만)로 정규화한 뒤 오른쪽을 0으로 채워 128 x 451을 만든다. 보간하지 않는다.
+- P1 (주): 1채널을 3채널로 복제해 ResNet18에 넣는다.
+- P2 (보조): Conv2d(1→3, 3 x 3, padding 1, bias 있음) 어댑터를 거쳐 넣는다. 초기값은 세 출력 채널 모두 가운데 가중치 1, 나머지 0, bias 0이라 처음 출력이 단순 복제와 같다. A와 B 모두 같은 어댑터를 쓴다.
+- 백본: ImageNet 사전학습 ResNet18 (torchvision IMAGENET1K_V1), fc 제거.
+- 마스킹 풀링: layer4 출력 [B, 512, 4, 15]에서 시간 축 앞쪽 L = ceil(n_real / 32)칸만, 주파수 축은 4칸 모두 평균해 h [B, 512]를 만든다. n_real은 clip의 실제 프레임 수다. n_real이 451이면 v1의 전역 평균과 같다.
+- 분류 헤드: Linear(512, 6). B의 projection head: Linear(512, 256), ReLU, Linear(256, 128), L2 정규화. projection head는 SAC 계산에만 쓰고 추론에 쓰지 않는다.
+- Speaker ID는 batch 구성과 SAC mask에만 쓰고 모델 입력에 넣지 않는다.
+
+## 4. 손실
+- A: soft target CE. L_CE = −(1/B) Σ_i Σ_c q_ic log p_ic. q는 2절의 soft label.
+- B: L_CE + λ x L_SAC, λ 0.1 상수.
+- SAC 정의 (v1과 같고 바꾸지 않는다): positive는 다른 화자의 같은 감정, negative는 같은 화자의 다른 감정, 나머지 쌍과 자기 자신은 분모에서 뺀다. τ 0.1, logit = z zᵀ / τ, 손실에 τ를 다시 곱하지 않는다. SAC의 감정은 VoiceVote 다수결 라벨이다. 구현은 `src/losses.py`.
+- batch는 화자 6명 x 감정 4개, 칸마다 clip 1개라 anchor마다 positive 5개, negative 3개다.
+
+## 5. 학습
+- optimizer: AdamW, 백본(P2의 어댑터 포함) lr 1e-4, 분류 헤드와 projection head lr 1e-3, weight decay 1e-4. FP32.
+- 학습률 일정: step 단위. 처음 2 epoch 동안 (s+1)/W로 선형 증가(W = 2 x epoch당 step 수), 이후 남은 18 epoch 동안 cosine으로 0까지. 두 파라미터 그룹에 같은 배율.
+- epoch 20. early stopping 없음. BatchNorm은 train 모드. 백본 고정 단계는 두지 않는다.
+- SpecAugment (학습에만): 정규화한 입력의 실제 구간에 주파수 마스크 2개(각 폭 0~15 bin 균등), 시간 마스크 2개(각 폭 0~min(40, floor(0.2 x n_real)) 프레임 균등, 시작은 실제 구간 안), 마스크 값 0. 난수는 (seed, fold, epoch, step)에서 만든 전용 생성기로 뽑아 A와 B가 같은 batch에서 같은 마스크를 받고 전역 난수 상태를 건드리지 않는다.
+- seed: 2026, 2027, 2028. fold 5개. 조건마다 30회(5 x 3 x A, B).
+- 같은 seed와 fold에서 A와 B는 백본, 분류 헤드, 어댑터 초기값, batch 순서, SpecAugment 마스크가 같다.
+
+## 6. 체크포인트
+- 같은 fold의 val Macro-F1(VoiceVote 라벨)이 가장 높은 epoch의 가중치를 쓴다. 동률이면 앞 epoch.
+- test 화자와 MELD는 학습과 선택에 쓰지 않는다.
+
+## 7. 진단 기록 (판정과 선택에 쓰지 않는다)
+- B의 epoch별 train 값: SAC 평균, 포화 anchor 비율(anchor 손실이 ln|P(i)| + 0.01보다 작은 비율), positive와 negative 쌍의 평균 cosine.
+- B의 epoch별 val 값: val 화자로 학습과 같은 규칙(화자 6명 x 감정 4개)의 고정 batch를 run마다 한 번 만들어, 기울기 없이 같은 세 값을 낸다.
+- 모든 run의 epoch별 val soft CE와 hard CE.
+
+## 8. 평가와 판정
+| 평가 | 내용 | 비중 |
+|---|---|---|
+| CREMA-D 화자 5-fold test | fold별 best val 체크포인트로 test 화자를 예측해 합친 OOF Macro-F1의 B−A, seed 3개 평균, 화자 cluster bootstrap 10,000회(seed 2026) 95% CI | P1이 주 판정, P2는 보조 |
+| CREMA-D 하위 화자 | 화자별 Macro-F1 하위 10%(9명) 평균의 B−A, 같은 bootstrap | 보조 |
+| CREMA-D 투표 분포 적합 | soft label과 예측 확률 사이 cross-entropy의 B−A, 같은 bootstrap | 보조 |
+| MELD test | 2,294개(surprise 제외 6감정)에 15개 모델을 적용한 Macro-F1의 B−A, 대화 단위 bootstrap | 보조, 도메인 전이로만 해석 |
+
+- 판정: P1 주 지표 CI 하한이 0보다 크면 개선을 검출했다고 본다. 아니면 검출하지 못했다고 그대로 보고한다.
+- 평가 라벨은 VoiceVote 다수결이고 test는 정제하지 않는다. MELD 발화는 앞에서부터 4.5초만 쓴다.
+- B−A는 성능 차이만 보여 준다. 화자 정보를 줄였다는 주장은 하지 않는다.
+
+## 9. 누수 방지 규칙 (코드로 강제)
+- 학습 코드는 test split과 MELD 경로를 읽지 않는다. 인스턴스에서는 본 실행이 모두 끝난 뒤에만 MELD 캐시를 올린다.
+- test 예측은 한 조건의 30회가 모두 정상 종료되고 설정이 동결된 뒤에만 만든다.
+- 5절과 8절의 값은 v1 곡선과 문헌으로 정했고 v2의 val이나 test 성능으로 고르지 않는다. 결과를 보고 지표나 규칙을 바꾸지 않는다.
+
+## 10. 단계와 관문
+| 단계 | 내용 | 통과 조건 |
+|---|---|---|
+| 0. 입력 대조 | 2절 파일 sha256, manifest와 fold 재검증, soft label 생성 | 값이 모두 같다 |
+| 1. 단위 테스트 | soft label, 마스킹 풀링, 어댑터 초기 출력, SpecAugment, 학습률 일정, A와 B 동일성, SAC | `pytest` 전부 통과 |
+| 2. CPU smoke | P1, P2의 A와 B를 2 step | 오류 없음, 손실 유한 |
+| 3. GPU Pilot | fold 0, seed 2026, P1의 A와 B를 20 epoch 끝까지 | 오류 없음, 손실 유한, train 손실 감소, 체크포인트 재평가 일치, epoch 시간 측정. A와 B의 val 점수는 비교하지 않는다 |
+| 4. 본 실행 | P1 30회, 이어서 P2 30회 | 모두 정상 종료 |
+| 5. 평가 | 조건별 test 예측과 지표, MELD | 30회 모두 정상일 때만 |
+
+## 11. 하지 않는 것
+224 x 224 보간, mixup, tempo와 pitch 변화, 백색잡음, label smoothing, class weight, EMA, λ 일정, τ 변경, SupCon 비교군, 백본 고정 단계, 층별 학습률 세분화, 다른 데이터셋 학습. 이유는 `docs/research/`와 v2 설계안 기록에 있다.
+
+## 12. 변경 이력
+| 날짜 | 변경 | 이유 |
+|---|---|---|
+| 2026-12-12 | v2 설계 확정 | v1 원인 분석(패딩 44%가 풀링에 섞임, 증강 없음, 하드 라벨 암기)과 학습 기법 조사. 사용자 결정: 보간 없이 원본 해상도와 마스킹, 조건별 B−A만, SAC 단독 |

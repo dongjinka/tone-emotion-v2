@@ -1,0 +1,226 @@
+{
+ "note": "speaker-aware batch plan. src/batch_sampler.py가 만든다. 모델 A와 B가 같은 파일을 읽는다. 시각과 경로는 넣지 않는다",
+ "format": "speaker_aware_batch_plan_v2",
+ "layout": "데이터 파일 fold2_seed2026.npy: <i2 [epochs, steps_per_epoch, width]. 값은 manifest 행 번호(0부터, 머리글 제외). batch는 앞에서부터 채우고 남은 칸은 -1",
+ "fold_id": 2,
+ "seed": 2026,
+ "rng": {
+  "generator": "Python random.Random (MT19937). choice와 shuffle만 쓴다",
+  "stream": "batch_plan",
+  "stream_key": "batch_plan/fold_2",
+  "derived_seed": 7386692883218971667
+ },
+ "data": {
+  "dtype": "<i2",
+  "shape": [
+   45,
+   197,
+   24
+  ],
+  "pad_value": -1,
+  "sha256": "64bc3fa346d9cfe2d086651c8bddfa8014a12d60ad3f4ad39991436d40eba621"
+ },
+ "manifest_sha256": "150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b",
+ "fold_file_sha256": "c39d12607b94c268b97f302ba83d4eaf5999f41d3243b2a576943db24f3b5ee2",
+ "train_clip_list_sha256": "0ce219e4b63bd0b222f3e92c2a8e60b25ce2abcb20b88f5e893c54fc74ea20b9",
+ "n_manifest_rows": 6783,
+ "n_train_clips": 4705,
+ "n_train_speakers": 63,
+ "epochs": 45,
+ "steps_per_epoch": 197,
+ "n_batches": 8865,
+ "sampler": {
+  "n_speakers": 6,
+  "n_emotions": 4,
+  "fallback": [
+   [
+    6,
+    3
+   ],
+   [
+    6,
+    2
+   ],
+   [
+    4,
+    3
+   ],
+   [
+    4,
+    2
+   ]
+  ],
+  "configs": [
+   [
+    6,
+    4
+   ],
+   [
+    6,
+    3
+   ],
+   [
+    6,
+    2
+   ],
+   [
+    4,
+    3
+   ],
+   [
+    4,
+    2
+   ]
+  ],
+  "target_batch_size": 24,
+  "width": 24,
+  "min_speakers": 2,
+  "min_emotions": 2,
+  "stop_min_batch_size": 18,
+  "stop_min_fraction": 0.9,
+  "rng_stream": "batch_plan",
+  "num_classes": 6,
+  "speaker_order": "reuse_aware",
+  "speaker_band_width": 4
+ },
+ "rules": [
+  "cell: 그 fold의 train clip만으로 (화자, label_id)별 manifest 행 번호 목록을 만든다",
+  "구성: sampler.configs 순서로, 그 감정의 cell이 모두 있는 train 화자가 구성의 화자 수 이상인 감정 조합이 하나라도 있는 첫 구성을 쓴다. cell은 소진되면 다시 채워지므로 plan 내내 같은 구성이다",
+  "감정 조합: 이번 epoch 클래스 노출 합이 가장 작은 조합 가운데 무작위 (choice, 후보는 itertools.combinations 순)",
+  "화자: 후보 화자(정렬)를 섞은 뒤 (이번 epoch 출현 수 // speaker_band_width, r)로 안정 정렬해 앞에서부터 고른다 (동률은 무작위). 출현 수는 이번 epoch에 그 화자가 들어간 batch 수이고 epoch마다 0으로 되돌린다. r은 감정 조합의 감정 e마다 (그 cell에서 plan 시작부터 뽑은 clip 수 + 1) / cell 크기를 구한 최댓값이며 유리수(Fraction)로 정확히 비교한다. 뽑은 clip 수는 epoch가 바뀌거나 cell을 다시 섞어도 이어진다",
+  "clip: cell마다 섞은 순서를 끝까지 쓰고 소진되었을 때만 다시 섞는다. 이 순서는 epoch를 넘어 plan 전체에 이어진다",
+  "노출: 클래스 노출과 화자 노출은 epoch마다 0으로 되돌린다",
+  "batch 순서: 고른 화자 순, 감정 조합 순으로 뽑은 뒤 섞는다",
+  "길이: steps_per_epoch = ceil(train clip 수 / (n_speakers * n_emotions)), epochs = training.epochs",
+  "난수: random.Random(derive_seed(seed, rng.stream_key)). 호출 순서는 batch마다 choice(감정 조합), shuffle(화자), shuffle(cell을 처음 쓰거나 소진되었을 때), shuffle(batch)",
+  "검사: batch마다 같은 clip 중복이 없고, src.losses.sac_masks로 센 |P|와 |N|이 모든 anchor에서 0보다 크다"
+ ],
+ "stop_criterion": {
+  "min_batch_size": 18,
+  "min_fraction": 0.9,
+  "share_batch_size_ge_min": 1.0,
+  "all_anchors_valid": true,
+  "passed": true
+ },
+ "stats": {
+  "n_batches": 8865,
+  "config_counts": {
+   "6x4": 8865,
+   "6x3": 0,
+   "6x2": 0,
+   "4x3": 0,
+   "4x2": 0
+  },
+  "config_share": {
+   "6x4": 1.0,
+   "6x3": 0.0,
+   "6x2": 0.0,
+   "4x3": 0.0,
+   "4x2": 0.0
+  },
+  "batch_size_counts": {
+   "24": 8865
+  },
+  "mean_batch_size": 24.0,
+  "share_batch_size_ge_stop_min": 1.0,
+  "valid_anchor_fraction_mean": 1.0,
+  "valid_anchor_fraction_min": 1.0,
+  "all_anchors_valid": true,
+  "mean_positive_count": 5.0,
+  "mean_negative_count": 3.0,
+  "samples_per_epoch": 4728.0,
+  "class_exposure_counts": {
+   "anger": 35490,
+   "disgust": 35484,
+   "fear": 35430,
+   "happiness": 35472,
+   "neutral": 35442,
+   "sadness": 35442
+  },
+  "class_exposure_share": {
+   "anger": 0.16680767061477722,
+   "disgust": 0.1667794698251551,
+   "fear": 0.16652566271855612,
+   "happiness": 0.16672306824591088,
+   "neutral": 0.16658206429780034,
+   "sadness": 0.16658206429780034
+  },
+  "natural_class_share": {
+   "anger": 0.14516471838469713,
+   "disgust": 0.08140276301806589,
+   "fear": 0.09394261424017003,
+   "happiness": 0.053560042507970244,
+   "neutral": 0.5700318809776833,
+   "sadness": 0.05589798087141339
+  },
+  "coverage_by_epoch": [
+   0.5785334750265675,
+   0.557066950053135,
+   0.5526036131774708,
+   0.5543039319872476,
+   0.5532412327311371,
+   0.5553666312433582,
+   0.5545164718384697,
+   0.5545164718384697,
+   0.5562167906482466,
+   0.5534537725823592,
+   0.5564293304994686,
+   0.5583421891604676,
+   0.5577045696068013,
+   0.5560042507970244,
+   0.557279489904357,
+   0.5536663124335813,
+   0.5538788522848034,
+   0.5540913921360255,
+   0.5540913921360255,
+   0.5517534537725823,
+   0.5519659936238045,
+   0.5560042507970244,
+   0.557279489904357,
+   0.5589798087141339,
+   0.559192348565356,
+   0.5594048884165781,
+   0.5547290116896918,
+   0.5536663124335813,
+   0.5534537725823592,
+   0.5553666312433582,
+   0.5585547290116897,
+   0.5543039319872476,
+   0.555154091392136,
+   0.5585547290116897,
+   0.5606801275239107,
+   0.554941551540914,
+   0.5587672688629118,
+   0.5506907545164719,
+   0.5536663124335813,
+   0.557066950053135,
+   0.5585547290116897,
+   0.5555791710945802,
+   0.5628055260361318,
+   0.5621679064824655,
+   0.5587672688629118
+  ],
+  "coverage_mean": 0.5565190695477624,
+  "coverage_min": 0.5506907545164719,
+  "coverage_max": 0.5785334750265675,
+  "n_never_drawn": 0,
+  "never_drawn_share": 0.0,
+  "never_drawn_by_class": {
+   "anger": 0,
+   "disgust": 0,
+   "fear": 0,
+   "happiness": 0,
+   "neutral": 0,
+   "sadness": 0
+  },
+  "draws_per_clip": {
+   "min": 6,
+   "median": 18.0,
+   "max": 633
+  },
+  "n_train_speakers": 63,
+  "n_train_speakers_never_drawn": 0,
+  "speaker_draw_share_min": 0.008291032148900168,
+  "speaker_draw_share_max": 0.01692047377326565
+ }
+}

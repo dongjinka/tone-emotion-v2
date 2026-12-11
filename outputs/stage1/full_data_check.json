@@ -1,0 +1,219 @@
+{
+ "note": "fold와 역할별로 Dataset의 모든 항목을 꺼내 확인했다. 실제 프레임은 그 fold의 train 통계로 정규화한 값이다. scripts/check_stage1_inputs.py 산출물. 시각과 경로는 넣지 않는다",
+ "checks": "shape [3, 128, 451], float32, 유한, 세 채널 동일, n_real 뒤는 모두 pad_value(0.0), 실제 프레임 값이 (raw - mean) / std와 같음 (atol 1e-05)",
+ "result": "모든 항목 통과",
+ "partial": false,
+ "cache": {
+  "cache_format": "logmel_real_frames_v2",
+  "data_sha256": "3665471df74e6e1783edc42d6c480506777cc454b1ba48ab3a49703b14f81707",
+  "index_sha256": "d0010b4486f6309901145a936331e3e9d2e4cf3a1efabaec2bce8ad2b1ecaee0",
+  "feature_config_sha256": "9202ec5cb978b20a930a0a567c18dbd2ba9b1ff107d297f4da8e9ff13f474f71",
+  "manifest_sha256": "150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b",
+  "n_clips": 6783,
+  "n_frames_total": 1722342,
+  "selection": {
+   "limit": null,
+   "partial": false,
+   "rule": "manifest 전체, manifest 순"
+  }
+ },
+ "norm_stats_sha256": "70fa1c3e17189737a6781bf7268be612d48092339f9bbc93f30aecf044c7be9e",
+ "n_frames": 451,
+ "packages": {
+  "python": "3.12.14",
+  "torch": "2.15.0",
+  "numpy": "2.5.5"
+ },
+ "folds": [
+  {
+   "fold_id": 0,
+   "stats_mean": -24.87375620477041,
+   "stats_std": 14.606126297693995,
+   "stats_complete": true,
+   "train_clip_list_sha256": "5dfcf76d1575c75722a2f9bea0d0965fd006da611e856e0fde7d8fe35ea953b3",
+   "log_floor_db_in_sigma": -5.143474886088755,
+   "train": {
+    "n_clips": 4687,
+    "n_real_frames": 1174428,
+    "n_pad_frames": 939409,
+    "n_clips_no_pad": 5,
+    "norm_mean": -3.7629155515269894e-11,
+    "norm_std": 1.0000000001795966,
+    "norm_min": -5.14347505569458,
+    "norm_max": 4.63742733001709
+   },
+   "val": {
+    "n_clips": 740,
+    "n_real_frames": 195461,
+    "n_pad_frames": 138279,
+    "n_clips_no_pad": 4,
+    "norm_mean": -0.010465947115930381,
+    "norm_std": 0.9848519851773957,
+    "norm_min": -5.14347505569458,
+    "norm_max": 4.567409992218018
+   },
+   "test": {
+    "n_clips": 1356,
+    "n_real_frames": 352453,
+    "n_pad_frames": 259103,
+    "n_clips_no_pad": 7,
+    "norm_mean": -0.05565818778058565,
+    "norm_std": 1.0019924663978415,
+    "norm_min": -5.14347505569458,
+    "norm_max": 4.609146595001221
+   }
+  },
+  {
+   "fold_id": 1,
+   "stats_mean": -24.9967266095221,
+   "stats_std": 14.727308784611523,
+   "stats_complete": true,
+   "train_clip_list_sha256": "45c81058c71c1c5c91e22bca670332515887dbe27a42f4257bf4267e65ceac62",
+   "log_floor_db_in_sigma": -5.092802390946564,
+   "train": {
+    "n_clips": 4687,
+    "n_real_frames": 1192465,
+    "n_pad_frames": 921372,
+    "n_clips_no_pad": 12,
+    "norm_mean": -2.5828605435527542e-11,
+    "norm_std": 1.0000000001400302,
+    "norm_min": -5.09280252456665,
+    "norm_max": 4.5814337730407715
+   },
+   "val": {
+    "n_clips": 745,
+    "n_real_frames": 191286,
+    "n_pad_frames": 144709,
+    "n_clips_no_pad": 4,
+    "norm_mean": -0.04751254154674941,
+    "norm_std": 0.9621631372849496,
+    "norm_min": -5.09280252456665,
+    "norm_max": 4.60761833190918
+   },
+   "test": {
+    "n_clips": 1351,
+    "n_real_frames": 338591,
+    "n_pad_frames": 270710,
+    "n_clips_no_pad": 0,
+    "norm_mean": 0.005863717472635417,
+    "norm_std": 0.9730395240633224,
+    "norm_min": -5.09280252456665,
+    "norm_max": 4.580991744995117
+   }
+  },
+  {
+   "fold_id": 2,
+   "stats_mean": -25.030889007699056,
+   "stats_std": 14.622574124573193,
+   "stats_complete": true,
+   "train_clip_list_sha256": "0ce219e4b63bd0b222f3e92c2a8e60b25ce2abcb20b88f5e893c54fc74ea20b9",
+   "log_floor_db_in_sigma": -5.126943474768616,
+   "train": {
+    "n_clips": 4705,
+    "n_real_frames": 1198917,
+    "n_pad_frames": 923038,
+    "n_clips_no_pad": 12,
+    "norm_mean": -1.9409785044955004e-11,
+    "norm_std": 1.00000000010827,
+    "norm_min": -5.126943588256836,
+    "norm_max": 4.642956733703613
+   },
+   "val": {
+    "n_clips": 671,
+    "n_real_frames": 166798,
+    "n_pad_frames": 135823,
+    "n_clips_no_pad": 0,
+    "norm_mean": -0.038773957570525784,
+    "norm_std": 0.9737676906027908,
+    "norm_min": -5.126943588256836,
+    "norm_max": 4.619556903839111
+   },
+   "test": {
+    "n_clips": 1407,
+    "n_real_frames": 356627,
+    "n_pad_frames": 277930,
+    "n_clips_no_pad": 4,
+    "norm_mean": 0.00935804123957672,
+    "norm_std": 1.0012126227849447,
+    "norm_min": -5.126943588256836,
+    "norm_max": 4.616584777832031
+   }
+  },
+  {
+   "fold_id": 3,
+   "stats_mean": -25.257712687949073,
+   "stats_std": 14.624399444206723,
+   "stats_complete": true,
+   "train_clip_list_sha256": "bab69c86a20be115ff05af65f0e6ab6fcc42786e020928b321dc2bd3a5f5d69a",
+   "log_floor_db_in_sigma": -5.110793615642055,
+   "train": {
+    "n_clips": 4703,
+    "n_real_frames": 1197583,
+    "n_pad_frames": 923470,
+    "n_clips_no_pad": 12,
+    "norm_mean": 1.8719257643528414e-12,
+    "norm_std": 0.9999999999759224,
+    "norm_min": -5.110793590545654,
+    "norm_max": 4.6578874588012695
+   },
+   "val": {
+    "n_clips": 740,
+    "n_real_frames": 184203,
+    "n_pad_frames": 149537,
+    "n_clips_no_pad": 0,
+    "norm_mean": 0.04973121900097856,
+    "norm_std": 0.9929854199827899,
+    "norm_min": -5.110793590545654,
+    "norm_max": 4.607396602630615
+   },
+   "test": {
+    "n_clips": 1340,
+    "n_real_frames": 340556,
+    "n_pad_frames": 263784,
+    "n_clips_no_pad": 4,
+    "norm_mean": 0.042351619252285914,
+    "norm_std": 0.9910171450655669,
+    "norm_min": -5.110793590545654,
+    "norm_max": 4.629676818847656
+   }
+  },
+  {
+   "fold_id": 4,
+   "stats_mean": -24.965427004450987,
+   "stats_std": 14.5548319194434,
+   "stats_complete": true,
+   "train_clip_list_sha256": "57e1da463063d0cb42e991f95975453ea0b98f3e829d12c3e853f94fb6eb9d6d",
+   "log_floor_db_in_sigma": -5.155303297959243,
+   "train": {
+    "n_clips": 4717,
+    "n_real_frames": 1198543,
+    "n_pad_frames": 928824,
+    "n_clips_no_pad": 11,
+    "norm_mean": -3.519010392328062e-11,
+    "norm_std": 1.000000000193659,
+    "norm_min": -5.155303478240967,
+    "norm_max": 4.63357400894165
+   },
+   "val": {
+    "n_clips": 737,
+    "n_real_frames": 189684,
+    "n_pad_frames": 142703,
+    "n_clips_no_pad": 4,
+    "norm_mean": -0.03576149087176375,
+    "norm_std": 0.9884927083860862,
+    "norm_min": -5.155303478240967,
+    "norm_max": 4.609336853027344
+   },
+   "test": {
+    "n_clips": 1329,
+    "n_real_frames": 334115,
+    "n_pad_frames": 265264,
+    "n_clips_no_pad": 1,
+    "norm_mean": -0.012294276132484466,
+    "norm_std": 1.0187130006725953,
+    "norm_min": -5.155303478240967,
+    "norm_max": 4.660068988800049
+   }
+  }
+ ]
+}

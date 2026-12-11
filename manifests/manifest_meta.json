@@ -1,0 +1,103 @@
+{
+ "note": "scripts/build_manifest.py가 만든 고정 산출물의 재현 정보. 실행마다 달라지는 값(시각, 커밋 해시, 경로)은 넣지 않는다",
+ "inputs_sha256": {
+  "CREMA-D/meta/summaryTable.csv": "fb0e382700d32c0d9adc0c6815292215a36bcf912f2657048862c91e3bd2b317",
+  "CREMA-D/meta/finishedResponses.csv": "5eab9668f6adc2666b0179ae80553a50a5172dbc9812e582cd0ffa7bc0dd237e",
+  "CREMA-D/meta/finishedEmoResponses.csv": "e6d44cbbf1dca05746c789f87ecdbf975e01cb142bba88266f23189a47bb4667",
+  "splits/exclusions_cremad.csv": "eab854cafde6800bb2270477e542ebd2082294bd1b61dc0c3386b64333162f9b",
+  "splits/cremad_sha256.txt": "5a926e03e9801b41a6de63f156e29b5630dad7e71ac5fe83c75f04438b6401ea"
+ },
+ "wav_headers_sha256": "b15ff22d85330599e6f5ae7d88c70249023413dc4700f9168789e424b1624a2b",
+ "wav_headers_note": "WAV 7,442개의 clip_id, sr, channels, sampwidth, nframes를 clip_id 순 CSV로 쓴 바이트의 sha256",
+ "outputs_sha256": {
+  "crema_voice_perceived_manifest.csv": "150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b",
+  "folds/fold_0.json": "2cddc9b957fce431ea182213e9670c601f7d67850c88efb72a92902370d58ae0",
+  "folds/fold_1.json": "4aa68c8ae3361d03c678e91f2d5b20bc68affa9d72250d782e5176eba80d441e",
+  "folds/fold_2.json": "c39d12607b94c268b97f302ba83d4eaf5999f41d3243b2a576943db24f3b5ee2",
+  "folds/fold_3.json": "32da1cd535d89baed969e4bb76c4bae2602c8d3ec597a49788cf19e1a9965c52",
+  "folds/fold_4.json": "45db04b589368e97f60129a0230b2376e80e41c60e91445d36d8e23279eec524",
+  "folds/fold_summary.csv": "b661498bba209c59767d0da82ddd9e69bff2a7f70283335fc43f2eb12f5fbb91"
+ },
+ "rules": {
+  "sample": "S0: summaryTable.csv의 VoiceVote가 코드 하나(A, D, F, H, N, S)이고 splits/exclusions_cremad.csv에 없는 clip. 콜론으로 이은 동률은 제외",
+  "label_id": {
+   "A": 0,
+   "D": 1,
+   "F": 2,
+   "H": 3,
+   "N": 4,
+   "S": 5
+  },
+  "class_names": [
+   "anger",
+   "disgust",
+   "fear",
+   "happiness",
+   "neutral",
+   "sadness"
+  ],
+  "agreement": "finishedEmoResponses.csv에서 ttr > 10000 ms인 응답 키(sessionNums*1000+queryType*100+questNum)를 finishedResponses.csv에서 뺀 뒤(CREMA-D 공식 규칙), queryType 1 응답의 최다 득표 수 / 응답 수. 소수 6자리 반올림",
+  "duration_sec": "WAV 헤더의 nframes / sample rate. 소수 6자리 반올림",
+  "wav_path": "데이터 루트(DATA_ROOT, 기본 ../data) 기준 상대 경로",
+  "speaker_id": "clip_id의 앞 4자리",
+  "intended_emotion_code": "파일명의 의도 감정 코드. 분석용 메타데이터이며 라벨이 아니다",
+  "row_order": "clip_id 순",
+  "fold_input": "manifest 행 순서(clip_id 순), y=label_id, groups=speaker_id",
+  "outer": {
+   "method": "sklearn.model_selection.StratifiedGroupKFold",
+   "n_splits": 5,
+   "shuffle": true,
+   "random_state": 2026
+  },
+  "inner": {
+   "method": "sklearn.model_selection.StratifiedGroupKFold",
+   "n_splits": 8,
+   "shuffle": true,
+   "random_state": "2026 + fold_id",
+   "random_state_by_fold": [
+    2026,
+    2027,
+    2028,
+    2029,
+    2030
+   ],
+   "input": "outer train",
+   "val": "첫 split의 test 쪽 화자, 나머지는 train"
+  },
+  "fold_id": "0부터"
+ },
+ "packages": {
+  "numpy": "2.5.5",
+  "pandas": "3.1.2",
+  "scikit-learn": "1.9.1"
+ },
+ "counts": {
+  "wav": 7442,
+  "single_label": 6798,
+  "tie": 644,
+  "excluded": 17,
+  "excluded_by_rule": {
+   "duplicate_audio": 6,
+   "same_recording": 10,
+   "silence": 1
+  },
+  "excluded_single_label": 15,
+  "manifest_clips": 6783,
+  "class_counts": {
+   "anger": 983,
+   "disgust": 544,
+   "fear": 644,
+   "happiness": 351,
+   "neutral": 3891,
+   "sadness": 370
+  },
+  "speakers": 91,
+  "test_speakers_by_fold": [
+   18,
+   18,
+   19,
+   18,
+   18
+  ]
+ }
+}
