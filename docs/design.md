@@ -154,3 +154,9 @@ v2 결과와 `docs/results.md` 7절의 사후 분석을 본 뒤 정했다. 1절�
 - MELD와 RAVDESS에도 같은 규칙을 쓴다.
 - 이 정규화를 쓰면 음량 증강은 효과가 없어 넣지 않는다. 잡음 증강은 캐시가 log-mel뿐이고 잡음 코퍼스가 없어 넣지 않는다.
 
+### 14.6 구현에서 정한 것 (실행 전, 결과를 보기 전)
+- 공통: 실행 seed가 하나라 설정 `training.seeds`는 [2026]이다. 쌍당 시간 상한은 E3-L 1,800초(v2와 같음), E3-W 3,600초, E3-T 7,200초다. 시간 상한은 운영 값이며 결과에 영향이 없다.
+- E3-W: 사전학습 설정의 dropout(hidden, attention, feature projection 0.1)을 그대로 둔다. 고정한 config.json 값과 다르면 학습을 멈춘다. 학습 중 시간 마스크는 HF 함수를 쓰되 (seed, fold, epoch, step)에서 만든 seed로 뽑아 A와 B가 같은 마스크를 받는다. 학습하는 파라미터는 Transformer, 위치 conv, feature projection, masked_spec_embed다.
+- E3-T: fbank는 transformers의 NumPy 경로로 만든다. torchaudio 2.11의 Kaldi fbank와 clip 20개를 비교한 최대 차이는 1.14e-3(log 값), 정규화 뒤 1.25e-4다. 128 bin 가운데 bin 3은 필터가 FFT 칸 사이에 끼어 늘 바닥값이며 torchaudio도 같다. attention은 결정성을 위해 eager 구현을 쓴다. 정규화는 fold 통계가 아니라 AudioSet 상수다.
+- E3-L: 바닥값 판정 허용 오차는 1e-6 dB이고 계산은 float64다. 통계 파일에 정규화 규칙의 sha256을 남겨 v2 통계와 섞이지 않게 한다.
+
