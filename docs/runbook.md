@@ -31,6 +31,13 @@
 - 보조 지표(Mac, 8 다음): `docs/design.md` 8절의 CREMA-D 하위 화자와 투표 분포 적합은 `src/evaluate.py`에 없어 가져온 `oof_predictions.csv`에서 사후 계산한다. `--out` 파일이 이미 있으면 쓰지 않는다.
   - P1: `python scripts/aux_metrics.py --oof <저장소 밖 폴더>/runs/final_p1/evaluation/oof_predictions.csv --config configs/v2_p1.yaml --out <저장소 밖 폴더>/aux/aux_metrics_p1.json`
   - P2: `python scripts/aux_metrics.py --oof <저장소 밖 폴더>/runs/final_p2/evaluation/oof_predictions.csv --config configs/v2_p2.yaml --out <저장소 밖 폴더>/aux/aux_metrics_p2.json`
+- 화자 ID probe 진단(인스턴스, 7 다음, 인스턴스를 지우기 전. `docs/design.md` 7절, 판정과 선택에 쓰지 않는다): test 평가가 끝난 run group에만 돈다 (`evaluation/predictions_meta.json`의 best.pt sha256이 지금 파일과 같아야 한다). 학습 커밋 폴더에는 이 스크립트가 없으므로 스크립트가 든 커밋을 새 폴더에 올려 돌린다. 그 커밋의 `src/`, `configs/`가 학습 커밋과 다르면 멈춘다. `setup.sh`는 MELD 캐시가 있으면 멈추므로 쓰지 않는다. RTX 3090 하나로 run group마다 1~2분쯤 걸린다.
+  1. Mac: `scripts/remote/push_code.sh "<ssh 대상>" <probe 커밋>`
+  2. 인스턴스: `cd /workspace/repo_<probe 커밋 12자리> && export PATH=/workspace/tools/uv-0.13.13:$PATH && uv sync --frozen --python 3.12.14`
+  3. 인스턴스, 같은 폴더에서 조건마다 (출력 JSON이나 옆의 `<이름>_runs.csv`가 이미 있으면 쓰지 않는다):
+     - P1: `LOGMEL_CACHE_DIR=/workspace/inputs/logmel OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run --frozen python scripts/speaker_probe.py --runs-dir /workspace/runs --run-group final_p1 --config configs/v2_p1.yaml --device cuda:0 --out /workspace/probe/speaker_probe_p1.json`
+     - P2: `LOGMEL_CACHE_DIR=/workspace/inputs/logmel OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run --frozen python scripts/speaker_probe.py --runs-dir /workspace/runs --run-group final_p2 --config configs/v2_p2.yaml --device cuda:0 --out /workspace/probe/speaker_probe_p2.json`
+  4. Mac: `fetch_results.sh`는 `/workspace/probe`를 가져오지 않으므로 따로 가져온다: `rsync -a -e "ssh -p PORT" root@HOST:/workspace/probe/ <저장소 밖 폴더>/probe/`. JSON의 `runs_csv.sha256`으로 CSV를 대조한다.
 
 - 상태 확인(읽기만): `scripts/remote/status.sh "<ssh 대상>"`. 끝난 export만 가져오기: `scripts/remote/pull_exports.sh "<ssh 대상>" <저장소 밖 폴더> [--watch 초]`.
 - 학습 스크립트는 인스턴스에 MELD 캐시가 있으면 시작하지 않는다. 기존 실행 폴더와 로그는 덮어쓰지 않는다.

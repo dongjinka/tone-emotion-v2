@@ -59,6 +59,7 @@
 - B의 epoch별 train 값: SAC 평균, 포화 anchor 비율(anchor 손실이 ln|P(i)| + 0.01보다 작은 비율), positive와 negative 쌍의 평균 cosine.
 - B의 epoch별 val 값: val 화자로 학습과 같은 규칙(화자 6명 x 감정 4개)의 고정 batch를 run마다 한 번 만들어, 기울기 없이 같은 세 값을 낸다.
 - 모든 run의 epoch별 val soft CE와 hard CE.
+- 화자 ID probe (test 평가가 끝난 뒤 `scripts/speaker_probe.py`로 돌린다): run마다 best 체크포인트로 그 fold val 화자의 clip 전부에서 h [512]를 val 평가와 같은 입력(fold train 통계로 정규화, 증강 없음, n_real 마스킹 풀링, eval 모드)으로 낸다. 문장 코드 12개를 알파벳 순으로 정렬해 짝수 위치(0, 2, ..., 10)와 홀수 위치의 문장으로 val clip을 반씩 나누고, StandardScaler와 LogisticRegression(C 1.0, max_iter 2000, random_state 0, 다중 클래스 기본값)으로 한쪽 반에서 speaker_id를 학습해 다른 반의 정확도를 낸다. 두 방향의 평균이 probe 정확도이고 chance는 1 / val 화자 수다. (seed, 모델)별 fold 평균, seed별 B−A와 그 seed 평균, (fold, seed)별 짝 B−A의 평균과 최솟값, 최댓값을 기록한다. B의 정확도가 낮으면 이 probe로 읽히는 화자 정보가 B의 특징에 적다는 뜻이다. 판정과 선택에 쓰지 않고 숫자 밖의 주장은 하지 않는다.
 
 ## 8. 평가와 판정
 | 평가 | 내용 | 비중 |
@@ -95,3 +96,4 @@
 |---|---|---|
 | 2026-12-12 | v2 설계 확정 | v1 원인 분석(패딩 44%가 풀링에 섞임, 증강 없음, 하드 라벨 암기)과 학습 기법 조사. 사용자 결정: 보간 없이 원본 해상도와 마스킹, 조건별 B−A만, SAC 단독 |
 | 2026-12-12 | 하위 화자 지표의 클래스 규칙 명시 | 정답 감정이 6개가 아닌 화자 20명의 상한 왜곡을 막기 위해. test 예측 전 사용자 결정 |
+| 2026-12-12 | 화자 ID probe 진단 추가 (7절) | SAC가 특징의 화자 정보를 줄였는지 해석하기 위해. P1 결과를 보기 전 사용자 결정 |
