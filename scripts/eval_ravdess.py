@@ -67,7 +67,8 @@ import speaker_probe as SP  # noqa: E402
 import src.evaluate as E  # noqa: E402
 import src.train as T  # noqa: E402
 from src.audio_features import LeakageError, LogMelCache, load_norm_stats  # noqa: E402
-from src.config import cache_dir, json_bytes, repo_path, set_cpu_threads, sha256_bytes, sha256_file  # noqa: E402
+from src.config import (cache_dir, input_kind, json_bytes, repo_path, set_cpu_threads, sha256_bytes,  # noqa: E402
+                        sha256_file)
 from src.dataset import load_folds, load_manifest  # noqa: E402
 from src.eval_stats import (POOLED_METRICS, boot_confusion, bootstrap_indices, cluster_confusion, cm_metrics,  # noqa: E402
                             paired, resample_counts)
@@ -87,6 +88,15 @@ INFERENCE_CODE = {
     "src/evaluate.py": ("infer", "softmax64", "_load_model"),
     "src/eval_stats.py": ("_safe_div", "cm_metrics", "cluster_confusion", "bootstrap_indices", "resample_counts",
                           "boot_confusion", "percentile_ci", "seed_summary", "paired"),
+}
+# 파형 입력(E3-W, design.md 14.3절)의 같은 대조 대상. 캐시를 만든 함수는 scripts/build_wave_cache.py의 FEATURE_CODE다
+WAVE_INFERENCE_CODE = {
+    "src/models.py": None,
+    "src/models_wavlm.py": None,
+    "src/input_waveform.py": ("pad_wave", "WaveRow", "WaveCache", "_check_cache", "MeldWaveDataset", "audio_config_hash"),
+    "src/train.py": ("load_checkpoint",),
+    "src/evaluate.py": ("infer", "softmax64", "_load_model"),
+    "src/eval_stats.py": INFERENCE_CODE["src/eval_stats.py"],
 }
 EXIT_OK, EXIT_NOT_READY, EXIT_REFUSED = E.EXIT_OK, E.EXIT_NOT_READY, E.EXIT_REFUSED
 
@@ -114,15 +124,23 @@ class RavdessData:
             self.manifest = load_manifest(cfg, src.manifest_path, src.verify_meta)
             self.folds = {f.fold_id: f for f in load_folds(cfg, self.manifest, src.folds_dir, src.verify_meta)}
             cdir = Path(src.cache_dir) if src.cache_dir is not None else cache_dir(cfg)
-            self.cache = LogMelCache(cdir, cfg, self.manifest.sha256, verify_data=True)
-            self.stats_path = Path(src.stats_path) if src.stats_path is not None \
-                else repo_path(cfg["cache"]["stage1_dir"]) / T.NORM_STATS_FILE
-            self.stats_file_sha256 = sha256_file(self.stats_path)
-            self.stats = {f: load_norm_stats(self.stats_path, f) for f in self.folds}
+            if input_kind(cfg) == "waveform":  # E3-W: 파형 캐시 (RAVDESS도), 정규화 통계 없음 (fold마다 None)
+                from src.input_waveform import WaveCache, ravdess_wave_cache_dir
+                cache_cls, default_rdir = WaveCache, ravdess_wave_cache_dir(cfg)
+                self.cache = WaveCache(cdir, cfg, self.manifest.sha256, verify_data=True)
+                self.stats_path = self.stats_file_sha256 = None
+                self.stats = {f: None for f in self.folds}
+            else:
+                cache_cls, default_rdir = LogMelCache, BL.ravdess_cache_dir()
+                self.cache = LogMelCache(cdir, cfg, self.manifest.sha256, verify_data=True)
+                self.stats_path = Path(src.stats_path) if src.stats_path is not None \
+                    else repo_path(cfg["cache"]["stage1_dir"]) / T.NORM_STATS_FILE
+                self.stats_file_sha256 = sha256_file(self.stats_path)
+                self.stats = {f: load_norm_stats(self.stats_path, f) for f in self.folds}
             self.rlist = BL.load_ravdess_list(cfg, src.ravdess_list, src.ravdess_meta)
             self.rmeta_path = Path(src.ravdess_meta) if src.ravdess_meta is not None else repo_path(BL.META_PATH)
-            rdir = Path(src.ravdess_cache_dir) if src.ravdess_cache_dir is not None else BL.ravdess_cache_dir()
-            self.rcache = LogMelCache(rdir, cfg, self.rlist.sha256, verify_data=True)
+            rdir = Path(src.ravdess_cache_dir) if src.ravdess_cache_dir is not None else default_rdir
+            self.rcache = cache_cls(rdir, cfg, self.rlist.sha256, verify_data=True)
         except E.INPUT_ERRORS as e:
             raise E.EvalError(f"입력이 규칙과 맞지 않는다. {type(e).__name__}: {e}") from e
         if self.rcache.feature_config_sha256 != self.cache.feature_config_sha256:
@@ -134,13 +152,16 @@ class RavdessData:
 
 
 # ---------- 코드 대조 ----------
-def code_state(runs_dir, train_commits, cache_meta):
-    """지금 코드의 커밋과 dirty, 학습 커밋과의 함수 단위 대조. changed가 None이면 git으로 확인하지 못했다."""
+def code_state(runs_dir, train_commits, cache_meta, inference_code=None, feature_code=None):
+    """지금 코드의 커밋과 dirty, 학습 커밋과의 함수 단위 대조. changed가 None이면 git으로 확인하지 못했다.
+    inference_code와 feature_code가 None이면 log-mel 입력의 INFERENCE_CODE와 BC.FEATURE_CODE다."""
+    inference_code = inference_code or INFERENCE_CODE
+    feature_code = feature_code or BC.FEATURE_CODE
     code = T.resolve_commit(torch.device("cpu"), True, runs_dir)
     out = {"commit": code.get("commit"), "source": code.get("source"), "dirty": code.get("dirty"),
            "n_status_lines": code.get("n_status_lines"), "training_code_commit": list(train_commits),
-           "checked_inference_code": {k: (list(v) if v else "파일 전체") for k, v in INFERENCE_CODE.items()},
-           "checked_feature_code": {k: list(v) for k, v in BC.FEATURE_CODE.items()},
+           "checked_inference_code": {k: (list(v) if v else "파일 전체") for k, v in inference_code.items()},
+           "checked_feature_code": {k: list(v) for k, v in feature_code.items()},
            "rule": "학습 커밋의 소스(git show)와 지금 작업 트리의 INFERENCE_CODE, 캐시 meta의 feature_code_sha256을 함수 단위 "
                    "sha256으로 대조한다. 다른 함수와 파일의 변경은 막지 않는다. null이면 git으로 확인하지 못했다",
            "changed_inference_code": None, "changed_feature_code": None}
@@ -151,10 +172,10 @@ def code_state(runs_dir, train_commits, cache_meta):
     def at_commit(path):
         return T._git("show", f"{c}:{path}")
 
-    ref_inf, ref_feat = BL.code_digests(INFERENCE_CODE, at_commit), BL.code_digests(BC.FEATURE_CODE, at_commit)
+    ref_inf, ref_feat = BL.code_digests(inference_code, at_commit), BL.code_digests(feature_code, at_commit)
     if any(v is None for v in (*ref_inf.values(), *ref_feat.values())):
         return out
-    cur_inf = BL.code_digests(INFERENCE_CODE, BL.worktree_source)
+    cur_inf = BL.code_digests(inference_code, BL.worktree_source)
     cache_feat = cache_meta.get("feature_code_sha256") or {}
 
     def diff(ref, cur):
@@ -266,7 +287,11 @@ def run(cfg_path, group_dir, device_name, sources=None, smoke=False):
     set_cpu_threads(cfg["runtime"]["torch_threads"])
     det = T.set_determinism(cfg)
     data = RavdessData(cfg, sources)
-    code = code_state(group_dir.parent, train_commits, data.rcache.meta)
+    if input_kind(cfg) == "waveform":  # E3-W: 파형 입력의 추론 함수와 파형 캐시를 만든 함수로 대조한다
+        import build_wave_cache as BW
+        code = code_state(group_dir.parent, train_commits, data.rcache.meta, WAVE_INFERENCE_CODE, BW.FEATURE_CODE)
+    else:
+        code = code_state(group_dir.parent, train_commits, data.rcache.meta)
     changed = (code["changed_inference_code"] or []) + [f"캐시 {x}" for x in code["changed_feature_code"] or []]
     if changed:
         raise E.EvalError(f"학습 커밋 {train_commits[0]}와 소스가 다른 함수가 있다: {changed[:10]}. 학습과 같은 모델, 입력, "
@@ -303,7 +328,11 @@ def run(cfg_path, group_dir, device_name, sources=None, smoke=False):
             raise E.EvalError(f"{name}: best.pt를 모델에 싣지 못했다 ({type(e).__name__}: {e})") from e
         del best
         try:
-            ds = MeldLogMelDataset(cfg, rl, data.rcache, data.stats[f], f)
+            if data.stats[f] is None:  # 파형 입력 (E3-W)
+                from src.input_waveform import MeldWaveDataset
+                ds = MeldWaveDataset(cfg, rl, data.rcache)
+            else:
+                ds = MeldLogMelDataset(cfg, rl, data.rcache, data.stats[f], f)
         except E.INPUT_ERRORS as e:
             raise E.EvalError(f"{name}: RAVDESS Dataset을 만들 수 없다 ({type(e).__name__}: {e})") from e
         t0 = time.perf_counter()
@@ -340,7 +369,10 @@ def run(cfg_path, group_dir, device_name, sources=None, smoke=False):
             "label_map": dict(BL.LABEL_MAP), "class_names": cls,
             "subsets": {"ravdess": "평가 목록 전체", "ravdess_strong": "intensity 02이거나 neutral"},
             "preprocessing": "scripts/build_ravdess_cache.py (16 kHz resample_poly, int16 반올림, 앞에서부터 4.5초, "
-                             "CREMA-D, MELD와 같은 log-mel). 정규화는 모델이 학습한 fold의 train 통계",
+                             "CREMA-D, MELD와 같은 log-mel). 정규화는 모델이 학습한 fold의 train 통계"
+            if data.stats_file_sha256 is not None else
+            "scripts/build_wave_cache.py --dataset ravdess (16 kHz resample_poly, int16 반올림, 앞에서부터 4.5초 파형). "
+            "정규화 없음 (E3-W, design.md 14.3절)",
             "inference": "src.evaluate.infer, float32 logits argmax, softmax float64",
             "metrics": "src/evaluate.py compute_metrics의 MELD 집계와 같다. seed 값 = fold 모델 값의 평균, mean = seed 평균, "
                        "B_minus_A = 같은 fold와 seed의 B - A",
@@ -365,7 +397,8 @@ def run(cfg_path, group_dir, device_name, sources=None, smoke=False):
         "code": code,
         "packages": T.package_info(),
         "inference": {"device": T.device_info(device), "dtype": "float32", "autocast": False,
-                      "model_input": "x, n_real (Speaker ID 없음)", "normalization": "그 fold의 train 통계",
+                      "model_input": "x, n_real (Speaker ID 없음)",
+                      "normalization": "그 fold의 train 통계" if data.stats_file_sha256 is not None else "없음 (파형 입력)",
                       "batch_size": bs, "num_workers": nw, "determinism": det},
         "counts": {"clips": len(rl), "strong": int(strong.sum()), "actors": boot_info["n_clusters"],
                    "by_class": {c: int((yl == i).sum()) for i, c in enumerate(cls)},

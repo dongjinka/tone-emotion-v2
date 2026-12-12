@@ -105,13 +105,14 @@ from src.audio_features import CacheMismatchError, LeakageError, LogMelCache, cl
 from src.augment import augment_settings, spec_augment_
 from src.batch_sampler import (BatchPlanError, PlanBatchSampler, SamplerStopError, build_eval_batches,
                                load_batch_plan)
-from src.config import (DEFAULT_CONFIG, REPO, cache_dir, feature_config_hash, json_bytes, repo_path, set_cpu_threads,
-                        sha256_bytes, sha256_file, validate)
+from src.config import (DEFAULT_CONFIG, REPO, cache_dir, feature_config_hash, input_kind, json_bytes, repo_path,
+                        set_cpu_threads, sha256_bytes, sha256_file, validate)
 from src.dataset import CremaLogMelDataset, ManifestError, load_fold, load_manifest
 from src.losses import (sac_diagnostics, soft_cross_entropy, speaker_aware_contrastive_loss,
                         summarize_diagnostics)
 from src.metrics import classification_metrics
 from src.models import CHANNEL_MODES, build_model, derive_seed
+from src.pretrained_hf import WeightsError
 from src.soft_labels import SoftLabelError, load_soft_labels
 
 CKPT_FORMAT = "tone_emotion_v2_train_checkpoint_v1"
@@ -194,6 +195,8 @@ def _is_pos_real(v, allow_zero=False):
 
 
 def _augment_ok(cfg):
+    if input_kind(cfg) == "waveform":  # E3-W: log-mel SpecAugment 없음. 시간 마스킹은 모델이 한다 (design.md 14.3절)
+        return cfg.get("augment") == {"name": "none"}
     try:
         augment_settings(cfg.get("augment") or {})
         return True
@@ -201,23 +204,40 @@ def _augment_ok(cfg):
         return False
 
 
+def _waveform_ok(cfg):
+    """input.kind waveform(E3-W)이면 백본 wavlm_base_plus, input.pad_value 0, RAVDESS 캐시 위치, CNN 고정, 시간 마스크
+    stream, 고정 HF 설정 값이 있다. 백본 wavlm_base_plus는 waveform 입력만 받는다."""
+    inp, md = cfg.get("input") or {}, cfg["model"]
+    if input_kind(cfg) != "waveform":
+        return md.get("backbone") != "wavlm_base_plus"
+    return (md.get("backbone") == "wavlm_base_plus" and inp.get("pad_value") == 0.0
+            and all(isinstance(inp.get(k), str) and inp[k] for k in ("ravdess_cache_dir", "ravdess_cache_dir_env"))
+            and md.get("freeze_feature_encoder") is True and isinstance(md.get("hf_config_expect"), dict)
+            and _is_int(md.get("feature_dim"), 1))
+
+
 def check_train_config(cfg):
     """학습 루프가 지원하는 설정인지. 어기면 RunError (설정이 실제 동작과 다른 말을 하지 않게)."""
     lo, op, sc, tr, rt, rn = cfg["loss"], cfg["optimizer"], cfg["scheduler"], cfg["training"], cfg["runtime"], cfg["runs"]
     md, sp, dg = cfg["model"], cfg["sampler"], cfg.get("diagnostics") or {}
     inp = cfg.get("input") or {}
-    streams = [md.get("projection_init_stream"), rt.get("seed_stream"), (cfg.get("augment") or {}).get("rng_stream"),
+    wave = input_kind(cfg) == "waveform"  # E3-W (design.md 14.3절): channel_mode, pool_time_stride, SpecAugment 없음
+    streams = [md.get("projection_init_stream"), rt.get("seed_stream"),
+               md.get("time_mask_stream") if wave else (cfg.get("augment") or {}).get("rng_stream"),
                dg.get("val_batches_stream"), sp.get("rng_stream")]
     checks = [
-        (f"input.channel_mode는 {CHANNEL_MODES} 가운데 하나", inp.get("channel_mode") in CHANNEL_MODES),
+        ("input.kind는 logmel 또는 waveform", input_kind(cfg) in ("logmel", "waveform")),
+        ("input.kind waveform과 백본 wavlm_base_plus는 함께 쓰고 그 값이 규칙에 맞다", _waveform_ok(cfg)),
+        (f"input.channel_mode는 {CHANNEL_MODES} 가운데 하나", wave or inp.get("channel_mode") in CHANNEL_MODES),
         ("model.pooling은 masked_mean, pool_time_stride는 1 이상의 정수",
-         md.get("pooling") == "masked_mean" and _is_int(md.get("pool_time_stride"), 1)),
+         md.get("pooling") == "masked_mean" and (wave or _is_int(md.get("pool_time_stride"), 1))),
         ("loss.target은 soft (A와 B 모두 soft target CE)", lo.get("target") == "soft"),
         ("loss.sac_labels는 voice_vote (SAC의 감정은 VoiceVote 다수결)", lo.get("sac_labels") == "voice_vote"),
         ("loss.sac_float32는 true (SAC 구현은 float32 계산만 지원한다)", lo.get("sac_float32") is True),
         ("loss.lambda_sac는 0보다 큰 유한한 값", _is_pos_real(lo.get("lambda_sac"))),
         ("loss.temperature는 0보다 큰 유한한 값", _is_pos_real(lo.get("temperature"))),
-        ("augment는 specaugment이고 값이 규칙에 맞다 (src.augment.augment_settings)", _augment_ok(cfg)),
+        ("augment는 specaugment이고 값이 규칙에 맞다 (src.augment.augment_settings. waveform 입력은 {name: none})",
+         _augment_ok(cfg)),
         ("optimizer.name은 AdamW", op.get("name") == "AdamW"),
         ("optimizer.lr_backbone, lr_heads는 0보다 큰 값",
          _is_pos_real(op.get("lr_backbone")) and _is_pos_real(op.get("lr_heads"))),
@@ -245,8 +265,8 @@ def check_train_config(cfg):
          isinstance(rt.get("cudnn_deterministic"), bool) and isinstance(rt.get("cudnn_benchmark"), bool)),
         ("runs.dir, runs.dir_env는 비지 않은 문자열",
          all(isinstance(rn.get(k), str) and rn.get(k) for k in ("dir", "dir_env"))),
-        ("난수 stream 이름(model.projection_init_stream, runtime.seed_stream, augment.rng_stream, "
-         "diagnostics.val_batches_stream, sampler.rng_stream)은 비지 않은 문자열이고 서로 다르다",
+        ("난수 stream 이름(model.projection_init_stream, runtime.seed_stream, augment.rng_stream 또는 waveform 입력의 "
+         "model.time_mask_stream, diagnostics.val_batches_stream, sampler.rng_stream)은 비지 않은 문자열이고 서로 다르다",
          all(isinstance(s, str) and s for s in streams) and len(set(streams)) == len(streams)),
     ]
     bad = [name for name, ok in checks if not ok]
@@ -424,6 +444,18 @@ def pretrained_weights_record():
     return {"file": name, "url": PRETRAINED_WEIGHTS.url, "sha256": digest, "prefix": m.group(1)}
 
 
+def backbone_weights_record(cfg):
+    """사전학습 가중치 기록. resnet18은 torch hub 캐시(pretrained_weights_record), wavlm_base_plus는 고정 파일 대조
+    (src.models_wavlm.weights_record, E3-W). 파일이 없거나 다르면 RunError."""
+    if cfg["model"]["backbone"] != "wavlm_base_plus":
+        return pretrained_weights_record()
+    from src.models_wavlm import weights_record
+    try:
+        return weights_record()
+    except WeightsError as e:
+        raise RunError(f"WavLM 사전학습 가중치를 확인하지 못했다: {e}") from e
+
+
 # ---------- 결정성 ----------
 def set_determinism(cfg):
     rt = cfg["runtime"]
@@ -507,7 +539,7 @@ class Data:
     읽는 순서는 manifest, fold, soft label, batch plan, 캐시, 통계, Dataset이다 (가벼운 검사부터 해서 일찍 멈춘다).
     """
 
-    def __init__(self, cfg, fold_id, seed, plans_dir, device, num_workers, sources=None):
+    def __init__(self, cfg, fold_id, seed, plans_dir, device, num_workers, sources=None, partial_cache_ok=False):
         src = sources or DataSources()
         self.sources = sources
         self.manifest = _load("manifest", load_manifest, cfg, src.manifest_path, src.verify_meta)
@@ -521,22 +553,31 @@ class Data:
         if cfg["training"]["epochs"] > self.plan.epochs:
             raise RunError(f"batch plan의 epoch {self.plan.epochs}개가 training.epochs {cfg['training']['epochs']}보다 적다")
         cdir = Path(src.cache_dir) if src.cache_dir is not None else cache_dir(cfg)
-        self.cache = _load(f"log-mel 캐시 ({cdir})", LogMelCache, cdir, cfg, self.manifest.sha256, True)
-        self.stats_path = Path(src.stats_path) if src.stats_path is not None \
-            else repo_path(cfg["cache"]["stage1_dir"]) / NORM_STATS_FILE
-        self.stats_file_sha256 = _load(f"정규화 통계 ({self.stats_path})", sha256_file, self.stats_path)
-        self.stats = _load(f"정규화 통계 ({self.stats_path})", load_norm_stats, self.stats_path, fold_id,
-                           also=(KeyError,))
-        self.train_ds = _load("train Dataset", CremaLogMelDataset, cfg, self.fold, "train", self.manifest, self.cache,
-                              self.stats, None, False, self.soft, also=(ValueError,))
-        self.val_ds = _load("val Dataset", CremaLogMelDataset, cfg, self.fold, "val", self.manifest, self.cache,
-                            self.stats, None, False, self.soft, also=(ValueError,))
+        if input_kind(cfg) == "waveform":  # E3-W: 파형 캐시, 정규화 통계 없음. 시험용 캐시는 smoke에서만 받는다
+            from src.input_waveform import CremaWaveDataset, WaveCache
+            self.cache = _load(f"파형 캐시 ({cdir})", WaveCache, cdir, cfg, self.manifest.sha256, True)
+            self.stats_path = self.stats_file_sha256 = self.stats = None
+            self.train_ds = _load("train Dataset", CremaWaveDataset, cfg, self.fold, "train", self.manifest, self.cache,
+                                  None, self.soft, partial_cache_ok, also=(ValueError,))
+            self.val_ds = _load("val Dataset", CremaWaveDataset, cfg, self.fold, "val", self.manifest, self.cache,
+                                None, self.soft, partial_cache_ok, also=(ValueError,))
+        else:
+            self.cache = _load(f"log-mel 캐시 ({cdir})", LogMelCache, cdir, cfg, self.manifest.sha256, True)
+            self.stats_path = Path(src.stats_path) if src.stats_path is not None \
+                else repo_path(cfg["cache"]["stage1_dir"]) / NORM_STATS_FILE
+            self.stats_file_sha256 = _load(f"정규화 통계 ({self.stats_path})", sha256_file, self.stats_path)
+            self.stats = _load(f"정규화 통계 ({self.stats_path})", load_norm_stats, self.stats_path, fold_id,
+                               also=(KeyError,))
+            self.train_ds = _load("train Dataset", CremaLogMelDataset, cfg, self.fold, "train", self.manifest,
+                                  self.cache, self.stats, None, False, self.soft, also=(ValueError,))
+            self.val_ds = _load("val Dataset", CremaLogMelDataset, cfg, self.fold, "val", self.manifest, self.cache,
+                                self.stats, None, False, self.soft, also=(ValueError,))
         self.train_clip_list_sha256 = clip_list_sha256(self.train_ds.clip_ids)
         self.val_clip_list_sha256 = clip_list_sha256(self.val_ds.clip_ids)
         held = self.manifest.held_out & (set(self.train_ds.clip_ids) | set(self.val_ds.clip_ids))
         if held:  # E1 평가 문장 clip은 학습과 선택에 들어가지 않는다 (Manifest.clips_of가 이미 뺀다. 여기서 한 번 더 본다)
             raise RunError(f"E1 평가 문장 clip {len(held)}개가 train이나 val Dataset에 있다. 학습을 시작하지 않는다")
-        if self.stats.clip_list_sha256 != self.train_clip_list_sha256:
+        if self.stats is not None and self.stats.clip_list_sha256 != self.train_clip_list_sha256:
             raise RunError(f"fold {fold_id} 통계의 clip 목록 sha256이 이 fold의 train clip 목록과 다르다")
         self.sampler = _load("batch plan과 train Dataset", PlanBatchSampler, self.plan, self.train_ds, 0)
         # val 진단용 고정 batch (design.md 7절). 만들 수 없으면 None과 이유를 남기고 학습은 이어 간다
@@ -557,17 +598,18 @@ class Data:
 # ---------- 모델과 최적화 ----------
 def build_optimizer(model, model_type, cfg):
     """AdamW. 그룹 backbone(어댑터 포함, lr_backbone), classifier(lr_heads), projector(B만, lr_heads).
-    weight decay는 모두 같다."""
+    weight decay는 모두 같다. 고정한 파라미터(requires_grad False, E3-W의 CNN 특징 추출기)는 넣지 않는다."""
     o = cfg["optimizer"]
     adapter = getattr(model, "adapter", None)
-    backbone = (list(adapter.parameters()) if adapter is not None else []) + list(model.backbone.parameters())
+    backbone = (list(adapter.parameters()) if adapter is not None else []) + \
+        [p for p in model.backbone.parameters() if p.requires_grad]
     groups = [{"name": "backbone", "params": backbone, "lr": o["lr_backbone"]},
               {"name": "classifier", "params": list(model.classifier.parameters()), "lr": o["lr_heads"]}]
     if model_type == "B":
         groups.append({"name": "projector", "params": list(model.projector.parameters()), "lr": o["lr_heads"]})
     grouped = [id(p) for g in groups for p in g["params"]]
-    if len(grouped) != len(set(grouped)) or set(grouped) != {id(p) for p in model.parameters()}:
-        raise RuntimeError("파라미터 그룹이 모델의 파라미터를 정확히 한 번씩 덮지 않는다")
+    if len(grouped) != len(set(grouped)) or set(grouped) != {id(p) for p in model.parameters() if p.requires_grad}:
+        raise RuntimeError("파라미터 그룹이 모델의 학습 파라미터를 정확히 한 번씩 덮지 않는다")
     return torch.optim.AdamW(groups, lr=o["lr_backbone"], weight_decay=o["weight_decay"])
 
 
@@ -689,6 +731,14 @@ def _finite_or_none(v):
     return v if v is not None and math.isfinite(v) else None
 
 
+def _train_masks(r, x_cpu, nr_cpu, epoch, step):
+    """학습 batch의 증강 마스크 sha256 (step 기록의 specaug_sha256). log-mel은 CPU batch에 SpecAugment를 제자리로 넣는다.
+    augment.name none(E3-W)은 모델이 (seed, fold, epoch, step)에서 시간 마스크를 정한다 (prepare_train_step)."""
+    if r.aug_cfg.get("name") == "none":
+        return r.model.prepare_train_step(nr_cpu, r.seed, r.fold, epoch, step)
+    return spec_augment_(x_cpu, nr_cpu, r.aug_cfg, r.seed, r.fold, epoch, step)[1]
+
+
 def train_one_epoch(r, epoch, max_steps=None):
     """epoch 하나(plan의 epoch - 1)를 학습한다. (요약 dict, step 행 목록). 멈춰야 하면 NonFiniteError."""
     model, opt, dev = r.model, r.optimizer, r.device
@@ -704,7 +754,7 @@ def train_one_epoch(r, epoch, max_steps=None):
         batches = itertools.islice(batches, max_steps)
     for step, batch in enumerate(batches, start=1):
         x_cpu, nr_cpu = batch["x"], batch["n_real"]
-        _, mask_sha = spec_augment_(x_cpu, nr_cpu, r.aug_cfg, r.seed, r.fold, epoch, step)
+        mask_sha = _train_masks(r, x_cpu, nr_cpu, epoch, step)
         x = x_cpu.to(dev, non_blocking=True)
         nr = nr_cpu.to(dev, non_blocking=True)
         q = batch["soft"].to(dev, non_blocking=True)
@@ -1026,8 +1076,9 @@ def make_identity(args, cfg_sha256, cfg, data, model, weights, device):
         "manifest_sha256": data.manifest.sha256, "fold_file_sha256": data.fold.sha256,
         "train_clip_list_sha256": data.train_clip_list_sha256, "val_clip_list_sha256": data.val_clip_list_sha256,
         "cache_data_sha256": data.cache.data_sha256,
-        "norm_mean": data.stats.mean, "norm_std": data.stats.std,
-        "norm_stats_clip_list_sha256": data.stats.clip_list_sha256,
+        "norm_mean": data.stats.mean if data.stats is not None else None,  # 파형 입력(E3-W)은 정규화 통계가 없다
+        "norm_std": data.stats.std if data.stats is not None else None,
+        "norm_stats_clip_list_sha256": data.stats.clip_list_sha256 if data.stats is not None else None,
         "soft_labels_sha256": data.soft.sha256,
         "plan_data_sha256": data.plan.meta["data"]["sha256"], "plan_meta_sha256": sha256_bytes(data.plan.meta_bytes),
         "batch_plan_seed": data.plan.seed,
@@ -1060,7 +1111,8 @@ def make_run_meta(r, identity, cfg_path, code, weights, init_sha, seeds, det, re
         "identity": identity,
         "config": {"file": str(cfg_path), "sha256": identity["config_sha256"],
                    "feature_config_sha256": identity["feature_config_sha256"],
-                   "channel_mode": cfg["input"]["channel_mode"]},
+                   "channel_mode": cfg["input"].get("channel_mode"),
+                   **({"input_kind": input_kind(cfg)} if input_kind(cfg) != "logmel" else {})},
         "data": {"manifest_sha256": data.manifest.sha256, "fold_file_sha256": data.fold.sha256,
                  "train_clip_list_sha256": data.train_clip_list_sha256,
                  "val_clip_list_sha256": data.val_clip_list_sha256,
@@ -1072,7 +1124,8 @@ def make_run_meta(r, identity, cfg_path, code, weights, init_sha, seeds, det, re
                  **({"clip_filter": data.manifest.clip_filter} if data.manifest.clip_filter is not None else {})},
         "norm_stats": {"file_sha256": data.stats_file_sha256, "fold_id": st.fold_id, "mean": st.mean, "std": st.std,
                        "n_clips": st.n_clips, "n_real_frames": st.n_real_frames, "n_pad_frames": st.n_pad_frames,
-                       "clip_list_sha256": st.clip_list_sha256, "cache_data_sha256": st.cache_data_sha256},
+                       "clip_list_sha256": st.clip_list_sha256, "cache_data_sha256": st.cache_data_sha256}
+        if st is not None else None,
         "batch_plan": {"seed": plan.seed, "derived_seed": plan.meta["rng"]["derived_seed"],
                        "data_sha256": plan.meta["data"]["sha256"], "meta_sha256": sha256_bytes(plan.meta_bytes),
                        "epochs_in_file": plan.epochs, "epochs_used": cfg["training"]["epochs"],
@@ -1088,7 +1141,8 @@ def make_run_meta(r, identity, cfg_path, code, weights, init_sha, seeds, det, re
         "model": {"type": r.model_type, "pretrained": bool(model.pretrained), "weights": weights,
                   "channel_mode": getattr(model, "channel_mode", None), "init_sha256": init_sha,
                   "n_params": sum(p.numel() for p in model.parameters()),
-                  "projection_seed": getattr(model, "projection_seed", None)},
+                  "projection_seed": getattr(model, "projection_seed", None),
+                  **(model.meta_record() if hasattr(model, "meta_record") else {})},
         "optimizer": {"name": type(r.optimizer).__name__,
                       "param_groups": [{k: (list(v) if isinstance(v, tuple) else v) for k, v in g.items()
                                         if k not in ("params", "initial_lr")}
@@ -1206,8 +1260,8 @@ def run(args, argv, sources=None):
     pretrained = bool(cfg["model"]["pretrained"]) and not args.no_pretrained
     # 사전학습 가중치 파일은 build_model보다 먼저 확인한다. hub 캐시에 없으면 build_model이 내려받기를 시도하므로
     # 그 전에 RunError(종료 코드 2)로 멈춘다
-    weights = pretrained_weights_record() if pretrained else None
-    data = Data(cfg, args.fold, args.seed, plans_dir, device, nw, sources)
+    weights = backbone_weights_record(cfg) if pretrained else None
+    data = Data(cfg, args.fold, args.seed, plans_dir, device, nw, sources, partial_cache_ok=smoke)
     if smoke and args.smoke_steps > data.plan.steps_per_epoch:
         raise RunError(f"--smoke-steps {args.smoke_steps}가 epoch당 step 수 {data.plan.steps_per_epoch}보다 크다")
 
