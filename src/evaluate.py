@@ -229,9 +229,12 @@ def commit_problems(current, training_commits, prediction_commit=None, after_pre
 
 
 def package_differences(current, recorded):
-    """지금 패키지 dict와 기록된 패키지 dict 목록 -> {키: {"current": 값, "recorded": [값]}} (다른 키만)."""
+    """지금 패키지 dict와 기록된 패키지 dict 목록 -> {키: {"current": 값, "recorded": [값]}} (다른 키만).
+    E3부터 기록한 키(src.train.LATE_PACKAGE_KEYS)는 기록 가운데 하나라도 그 키가 있을 때만 본다 (v2와 E1 기록과 같은 결과)."""
     out = {}
     for k, v in sorted((current or {}).items()):
+        if k in T.LATE_PACKAGE_KEYS and recorded and not any(k in (r or {}) for r in recorded):
+            continue
         vals = sorted({json.dumps((r or {}).get(k)) for r in recorded}) if recorded else [json.dumps(None)]
         if vals != [json.dumps(v)]:
             out[k] = {"current": v, "recorded": [json.loads(x) for x in vals]}

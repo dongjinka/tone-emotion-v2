@@ -76,6 +76,7 @@ peak VRAM은 epoch마다 torch.cuda.max_memory_allocated와 max_memory_reserved�
 import argparse
 import csv
 import hashlib
+import importlib.metadata
 import io
 import itertools
 import json
@@ -439,13 +440,41 @@ def resolve_commit(device, smoke, runs_dir):
     raise RunError(f"코드 커밋을 알 수 없다. git 저장소에서 실행하거나 환경변수 {COMMIT_ENV}에 커밋 해시를 넣는다")
 
 
+# 실행 기록에 남기고 대조하는 패키지 (check_pair, scripts/run_final_cv.py). LATE_PACKAGE_KEYS는 E3(2026-12-13)부터 기록한다.
+# 그 전 기록(v2, E1)에는 키가 없으므로 대조하는 기록 가운데 하나라도 키가 있을 때만 본다 (compared_package_keys)
+PACKAGE_KEYS = ("python", "torch", "torchvision", "numpy", "cuda", "cudnn", "transformers", "safetensors")
+LATE_PACKAGE_KEYS = ("transformers", "safetensors")
+
+
+def _dist_version(name):
+    """설치된 배포판 버전 (import하지 않는다). 없으면 None."""
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+# 이 모듈을 import할 때 한 번 읽는다 (학습 도중에는 패키지 메타 파일을 열지 않는다. 프로세스 안에서 버전은 바뀌지 않는다)
+_LATE_VERSIONS = {k: _dist_version(k) for k in LATE_PACKAGE_KEYS}
+
+
 def package_info():
     try:
         cudnn = torch.backends.cudnn.version()
     except Exception:  # noqa: BLE001  cuDNN이 없는 빌드
         cudnn = None
     return {"python": platform.python_version(), "torch": torch.__version__, "torchvision": torchvision.__version__,
-            "numpy": np.__version__, "cuda": torch.version.cuda, "cudnn": cudnn, "platform": platform.platform()}
+            "numpy": np.__version__, "cuda": torch.version.cuda, "cudnn": cudnn,
+            **_LATE_VERSIONS,
+            "platform": platform.platform()}
+
+
+def compared_package_keys(records):
+    """대조할 패키지 키. records: 기록된 packages dict 목록. LATE_PACKAGE_KEYS는 그 가운데 하나라도 키가 있을 때만 넣는다
+    (키가 없는 이전 기록끼리나 그 기록과 지금 환경을 대조할 때 빼서 v2와 E1 기록의 대조 결과가 바뀌지 않게 한다. 키가 있는
+    기록과 없는 기록이 섞이면 넣는다: 값이 달라 어긋남으로 센다)."""
+    return tuple(k for k in PACKAGE_KEYS
+                 if k not in LATE_PACKAGE_KEYS or any(k in (r or {}) for r in records))
 
 
 def device_info(device):
@@ -1507,7 +1536,7 @@ def check_pair(run_dir_a, run_dir_b):
     for name, m in (("A", a), ("B", b)):
         if any(s["code"].get("dirty") for s in m["sessions"]):
             out.append(f"dirty: {name} 실행에 커밋되지 않은 변경이 있어 코드가 같은지 확인할 수 없다")
-    keys = ("python", "torch", "torchvision", "numpy", "cuda", "cudnn")
+    keys = compared_package_keys([s["packages"] for s in a["sessions"] + b["sessions"]])
     pa = [{k: s["packages"].get(k) for k in keys} for s in a["sessions"]]
     pb = [{k: s["packages"].get(k) for k in keys} for s in b["sessions"]]
     if any(x != pa[0] for x in pa + pb):

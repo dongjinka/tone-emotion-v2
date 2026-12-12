@@ -40,7 +40,8 @@ complete가 아닌 쌍의 판정 근거는 상태 파일의 reasons에 남는다
 4분의 1을 남긴다. 운영 값이며 학습 결과에는 영향이 없다 (E3-W, E3-T는 체크포인트가 커서 4 GiB).
 
 환경 대조 (상태 파일의 environment). 그룹의 모든 실행 기록(가져올 기록 포함)과 지금 환경에서
-  패키지 버전(python, torch, torchvision, numpy, cuda, cudnn. src.train.check_pair와 같은 항목)이 세션마다 모두 같고,
+  패키지 버전(python, torch, torchvision, numpy, cuda, cudnn, transformers, safetensors. src.train.check_pair와 같은 항목.
+  transformers와 safetensors는 E3부터 기록해 대조하는 기록 가운데 하나라도 키가 있을 때만 본다)이 세션마다 모두 같고,
   코드 커밋이 하나이고 unknown이나 커밋되지 않은 변경(dirty)이 없고, 설정 sha256이 하나이고,
   식별 정보 가운데 fold와 seed에 매이지 않는 항목(전처리 설정, manifest, soft label, 캐시 데이터, 사전학습 여부와 가중치,
   장치 종류)이 하나씩이고, 같은 fold의 실행끼리 fold 파일, train과 val clip 목록, 정규화 통계가 같고, 지금 캐시의 data_sha256이
@@ -140,7 +141,7 @@ FAILURE_DIR = "final_cv_failures"
 IMPORT_LEDGER_DIR = "final_cv_imports"
 EXPORT_MANIFEST = "final_cv_export_manifest.json"
 EXPORT_FORMAT = "tone_emotion_final_cv_export_v1"
-PACKAGE_KEYS = ("python", "torch", "torchvision", "numpy", "cuda", "cudnn")  # src.train.check_pair가 대조하는 항목
+PACKAGE_KEYS = T.PACKAGE_KEYS  # src.train.check_pair가 대조하는 항목 (transformers, safetensors는 기록에 있을 때만)
 COMPLETE_END = ("completed", "nothing_to_do")  # src.train.END_STATUS_SAME과 같은 뜻 (끝까지 간 실행)
 SHARED_IDENTITY_KEYS = ("config_sha256", "feature_config_sha256", "manifest_sha256", "cache_data_sha256",
                         "soft_labels_sha256", "pretrained", "pretrained_weights_sha256", "device_type")
@@ -567,6 +568,8 @@ def environment_check(metas, current, plan, required_records=(), models=MODELS):
     devs, rec_keys = [], tuple(dict.fromkeys(tuple(COMPARED_RECORDS) + tuple(required_records)))
     recs = {k: [] for k in rec_keys}
     planned = {T.run_name(f, s, m) for f, s in plan for m in models}
+    keys = T.compared_package_keys([(sess or {}).get("packages") for meta in metas.values() if meta is not None
+                                    for sess in meta.get("sessions") or []])
     for name, meta in sorted(metas.items()):
         if name not in planned:
             problems.append(f"계획(설정의 fold와 seed) 밖의 실행 폴더가 있다: {name}")
@@ -578,7 +581,7 @@ def environment_check(metas, current, plan, required_records=(), models=MODELS):
             problems.append(f"{name}: run_meta.json의 fold, seed, model_type이 폴더 이름과 다르다")
         for i, sess in enumerate(meta.get("sessions") or [], 1):
             where = f"{name} 세션 {i}"
-            pk.append(({k: (sess.get("packages") or {}).get(k) for k in PACKAGE_KEYS}, where))
+            pk.append(({k: (sess.get("packages") or {}).get(k) for k in keys}, where))
             code = sess.get("code") or {}
             commits.append((code.get("commit"), where))
             if code.get("commit") in (None, "unknown"):
@@ -597,7 +600,7 @@ def environment_check(metas, current, plan, required_records=(), models=MODELS):
         for k in FOLD_IDENTITY_KEYS:
             per_fold.setdefault((int(f), k), []).append((idn.get(k), name))
     if current is not None:
-        pk.append((current["packages"], "지금 환경"))
+        pk.append(({k: current["packages"].get(k) for k in keys}, "지금 환경"))
         commits.append((current["commit"], "지금 코드"))
         ident["config_sha256"].append((current["config_sha256"], "지금 설정 파일"))
         if current["cache_data_sha256"] is not None:
@@ -631,7 +634,8 @@ def environment_check(metas, current, plan, required_records=(), models=MODELS):
 def show_environment(check, current):
     pk = current["packages"]
     say(f"지금 환경: python {pk['python']}, torch {pk['torch']}, torchvision {pk['torchvision']}, numpy {pk['numpy']}, "
-        f"cuda {pk['cuda']}, cudnn {pk['cudnn']}")
+        f"cuda {pk['cuda']}, cudnn {pk['cudnn']}, transformers {pk.get('transformers')}, "
+        f"safetensors {pk.get('safetensors')}")
     say(f"지금 코드 커밋 {current['commit']} ({current['commit_source']}, dirty {current['dirty']}), 설정 sha256 "
         f"{current['config_sha256']}, 캐시 data_sha256 {current['cache_data_sha256']}")
     if current.get("device_names") is not None:

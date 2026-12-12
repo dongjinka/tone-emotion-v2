@@ -4,7 +4,8 @@
 안내를 빼고 soft label 검사를 더했다. scripts/remote/pilot.sh와 final_cv.sh가 학습 전에 부른다.
 
 항목 (상태: pass, warn, fail, skip. fail이 하나라도 있으면 종료 코드 1)
-  environment   Python, torch, torchvision, numpy, CUDA, cuDNN 버전(src.train.package_info), GPU 수와 이름과 메모리.
+  environment   Python, torch, torchvision, numpy, CUDA, cuDNN, transformers, safetensors 버전(src.train.package_info), GPU 수와
+                이름과 메모리.
                 GPU가 2개 미만이면 warn이다 (실패가 아니다. run_pair.py에 같은 장치를 주면 A, B 순서로 돈다)
   config        설정 파일을 학습 루프가 받아들이는가 (src.train.read_config, check_train_config)
   code_commit   코드 커밋 (git, 없으면 환경변수 TONE_EMOTION_COMMIT). 커밋을 모르거나 커밋되지 않은 변경이 있으면 fail
@@ -89,7 +90,7 @@ def check_environment(it):
         gpus.append({"index": i, "name": p.name, "total_memory_mb": p.total_memory / 2 ** 20})
     vals = {"packages": pk, "cuda_available": torch.cuda.is_available(), "n_gpus": n, "gpus": gpus}
     ver = (f"Python {pk['python']}, torch {pk['torch']}, torchvision {pk['torchvision']}, numpy {pk['numpy']}, "
-           f"CUDA {pk['cuda']}, cuDNN {pk['cudnn']}")
+           f"CUDA {pk['cuda']}, cuDNN {pk['cudnn']}, transformers {pk['transformers']}, safetensors {pk['safetensors']}")
     names = ", ".join(f"cuda:{g['index']} {g['name']} {g['total_memory_mb']:.0f} MB" for g in gpus) or "없음"
     if n < 2:
         it.add("environment", WARN, f"{ver}. GPU {n}개 ({names}). 2개 미만이다. run_pair.py에 같은 장치를 주면 A, B "

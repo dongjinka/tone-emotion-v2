@@ -589,6 +589,50 @@ def test_environment_check_values_and_fold_keys(world):
 
 
 
+LATE = {"transformers": "5.27.1", "safetensors": "0.8.0"}
+
+
+def test_package_keys_and_package_info_record_transformers_and_safetensors():
+    """실행 기록(run_meta 세션의 packages)과 지금 환경에 transformers, safetensors 버전을 남긴다 (E3)."""
+    assert T.PACKAGE_KEYS == (*PKG, *LATE) and T.LATE_PACKAGE_KEYS == tuple(LATE) and FC.PACKAGE_KEYS == T.PACKAGE_KEYS
+    pk = T.package_info()
+    assert set(pk) == {*T.PACKAGE_KEYS, "platform"}
+    import safetensors
+    import transformers
+    assert (pk["transformers"], pk["safetensors"]) == (transformers.__version__, safetensors.__version__)
+    assert T.compared_package_keys([PKG, PKG]) == tuple(PKG)  # 키가 없는 기록(v2, E1)끼리
+    assert T.compared_package_keys([PKG, {**PKG, **LATE}]) == T.PACKAGE_KEYS  # 하나라도 있으면 넣는다
+    assert T.compared_package_keys([]) == tuple(PKG)
+
+
+def test_late_package_keys_compared_only_when_recorded(world):
+    """v2 형식 기록(키 없음)은 지금 환경에 transformers가 있어도 같다고 본다. E3 형식 기록(키 있음)은 값을 대조하고,
+    키가 있는 기록과 없는 기록이 한 그룹에 섞이면 어긋난다."""
+    w = world
+    write_pair(w, 0, 2026)
+    cur = probe(packages={**PKG, **LATE})(None, w.cfg_bytes, None)
+    chk = FC.environment_check(FC.group_run_metas(w.group), cur, w.plan)
+    assert chk["ok"] and chk["values"]["packages"] == [PKG]
+    assert T.check_pair(w.group / T.run_name(0, 2026, "A"), w.group / T.run_name(0, 2026, "B")) == []
+    write_pair(w, 1, 2026, packages={**PKG, **LATE})  # 섞였다
+    chk = FC.environment_check(FC.group_run_metas(w.group), cur, w.plan)
+    assert not chk["ok"] and any(p.startswith("packages가 하나가 아니다") for p in chk["problems"])
+
+    w2 = SimpleNamespace(**{**vars(w), "group": w.tmp / "runs" / "e3"})
+    d = write_pair(w2, 0, 2026, packages={**PKG, **LATE})
+    metas = FC.group_run_metas(w2.group)
+    assert FC.environment_check(metas, cur, w.plan)["ok"]
+    assert FC.environment_check(metas, cur, w.plan)["values"]["packages"] == [{**PKG, **LATE}]
+    other = probe(packages={**PKG, **LATE, "transformers": "5.28.0"})(None, w.cfg_bytes, None)
+    assert not FC.environment_check(metas, other, w.plan)["ok"]
+    assert not FC.environment_check(metas, probe()(None, w.cfg_bytes, None), w.plan)["ok"]  # 지금 환경에 키가 없다
+    assert T.check_pair(d["A"], d["B"]) == []
+    meta = json.loads((d["B"] / T.RUN_META).read_text(encoding="utf-8"))
+    meta["sessions"][0]["packages"]["safetensors"] = "0.9.0"
+    (d["B"] / T.RUN_META).write_text(json.dumps(meta), encoding="utf-8")
+    assert any(m.startswith("packages:") for m in T.check_pair(d["A"], d["B"]))
+
+
 # ---------- 장치 이름과 컨테이너 이미지 (원격 실행) ----------
 GPU = "NVIDIA GeForce RTX 3090"
 IMAGE = "example.org/cuda:13.2.1-base@sha256:" + "ab" * 32
