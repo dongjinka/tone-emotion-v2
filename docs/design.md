@@ -64,7 +64,7 @@
 | 평가 | 내용 | 비중 |
 |---|---|---|
 | CREMA-D 화자 5-fold test | fold별 best val 체크포인트로 test 화자를 예측해 합친 OOF Macro-F1의 B−A, seed 3개 평균, 화자 cluster bootstrap 10,000회(seed 2026) 95% CI | P1이 주 판정, P2는 보조 |
-| CREMA-D 하위 화자 | 화자별 Macro-F1 하위 10%(9명) 평균의 B−A, 같은 bootstrap | 보조 |
+| CREMA-D 하위 화자 | 화자별 Macro-F1 하위 10%(9명) 평균의 B−A, 같은 bootstrap. 화자별 Macro-F1은 그 화자의 정답에 있는 감정만 평균한다 | 보조 |
 | CREMA-D 투표 분포 적합 | soft label과 예측 확률 사이 cross-entropy의 B−A, 같은 bootstrap | 보조 |
 | MELD test | 2,294개(surprise 제외 6감정)에 15개 모델을 적용한 Macro-F1의 B−A, 대화 단위 bootstrap | 보조, 도메인 전이로만 해석 |
 
@@ -94,3 +94,4 @@
 | 날짜 | 변경 | 이유 |
 |---|---|---|
 | 2026-12-12 | v2 설계 확정 | v1 원인 분석(패딩 44%가 풀링에 섞임, 증강 없음, 하드 라벨 암기)과 학습 기법 조사. 사용자 결정: 보간 없이 원본 해상도와 마스킹, 조건별 B−A만, SAC 단독 |
+| 2026-12-12 | 하위 화자 지표의 클래스 규칙 명시 | 정답 감정이 6개가 아닌 화자 20명의 상한 왜곡을 막기 위해. test 예측 전 사용자 결정 |

@@ -28,6 +28,10 @@
 | 7 | 인스턴스 | `bash scripts/remote/launch.sh evaluate` | 조건별 test 예측과 지표, MELD |
 | 8 | Mac | `scripts/remote/fetch_results.sh "<ssh 대상>" <저장소 밖 폴더>` | 결과를 가져와 sha256 대조 |
 
+- 보조 지표(Mac, 8 다음): `docs/design.md` 8절의 CREMA-D 하위 화자와 투표 분포 적합은 `src/evaluate.py`에 없어 가져온 `oof_predictions.csv`에서 사후 계산한다. `--out` 파일이 이미 있으면 쓰지 않는다.
+  - P1: `python scripts/aux_metrics.py --oof <저장소 밖 폴더>/runs/final_p1/evaluation/oof_predictions.csv --config configs/v2_p1.yaml --out <저장소 밖 폴더>/aux/aux_metrics_p1.json`
+  - P2: `python scripts/aux_metrics.py --oof <저장소 밖 폴더>/runs/final_p2/evaluation/oof_predictions.csv --config configs/v2_p2.yaml --out <저장소 밖 폴더>/aux/aux_metrics_p2.json`
+
 - 상태 확인(읽기만): `scripts/remote/status.sh "<ssh 대상>"`. 끝난 export만 가져오기: `scripts/remote/pull_exports.sh "<ssh 대상>" <저장소 밖 폴더> [--watch 초]`.
 - 학습 스크립트는 인스턴스에 MELD 캐시가 있으면 시작하지 않는다. 기존 실행 폴더와 로그는 덮어쓰지 않는다.
 - `scripts/validate_data.py --write`는 v1 분할 파일이 없어 쓰지 못한다. 검증 모드로만 쓴다.
