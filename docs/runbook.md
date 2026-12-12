@@ -42,3 +42,33 @@
 - 상태 확인(읽기만): `scripts/remote/status.sh "<ssh 대상>"`. 끝난 export만 가져오기: `scripts/remote/pull_exports.sh "<ssh 대상>" <저장소 밖 폴더> [--watch 초]`.
 - 학습 스크립트는 인스턴스에 MELD 캐시가 있으면 시작하지 않는다. 기존 실행 폴더와 로그는 덮어쓰지 않는다.
 - `scripts/validate_data.py --write`는 v1 분할 파일이 없어 쓰지 못한다. 검증 모드로만 쓴다.
+- RAVDESS zero-shot 평가(Mac, CPU, 학습 없음. `docs/design.md` 13.2절 E2, 탐색 결과이며 판정과 선택에 쓰지 않는다): test 평가가 끝난 run group에만 돈다 (`check_runs_complete` 통과, `evaluation/predictions_meta.json`의 best.pt sha256이 지금 파일과 같아야 한다. last.pt는 없어도 된다). 모델, 입력, 추론, 지표 함수의 소스가 학습 커밋과 다르면 멈춘다. CREMA-D test 예측과 MELD는 읽지 않는다.
+  1. 목록: `python scripts/build_ravdess_list.py` (검증만. 파일이 없을 때만 `--write`로 만든다). `manifests/ravdess_eval_list.csv` 1,056개(calm, surprised 제외), strong 576개.
+  2. 캐시: `python scripts/build_ravdess_cache.py` (`outputs/cache/ravdess_logmel/`, `RAVDESS_LOGMEL_CACHE_DIR`로 바꾼다. 있으면 쓰지 않는다. 3초쯤).
+  3. 평가 (조건마다. 출력 JSON이나 옆의 `<이름>_predictions.csv`, `<이름>_by_model.csv`, `<이름>_summary.csv` 가운데 하나라도 있으면 쓰지 않는다. `--out`이 없으면 아무것도 쓰지 않는다. `--smoke`는 첫 실행 하나만 예측해 시간을 잰다). CPU 스레드 1개로 모델 하나에 40초쯤, run group마다 21분쯤 걸린다.
+     - P1: `LOGMEL_CACHE_DIR=<CREMA-D 캐시> OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run python scripts/eval_ravdess.py --runs-dir <저장소 밖 폴더>/runs --run-group final_p1 --config configs/v2_p1.yaml --device cpu --out <저장소 밖 폴더>/ravdess/ravdess_p1.json`
+     - P2: `LOGMEL_CACHE_DIR=<CREMA-D 캐시> OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run python scripts/eval_ravdess.py --runs-dir <저장소 밖 폴더>/runs --run-group final_p2 --config configs/v2_p2.yaml --device cpu --out <저장소 밖 폴더>/ravdess/ravdess_p2.json`
+
+## 추가 실험 E1 (`docs/design.md` 13.1절. 모델 A만 15회, 판정과 선택에 쓰지 않는다)
+평가 문장(sentence_code 12개를 정렬한 위치 2, 6, 10: IOM, IWW, TSI, 1,492개)은 `Manifest.clips_of`가 train, val, batch plan, 정규화 통계에서 뺀다 (나머지 5,291개). 설정 `configs/e1_p1.yaml`은 `v2_p1.yaml`과 e1 절, `sampler.batch_plans_dir`(`manifests/batch_plans_e1`), `cache.stage1_dir`(`outputs/stage1/e1`)만 다르다. e1 절이 없는 설정(v2)의 동작은 그대로다. 입력 `manifests/batch_plans_e1/`(30개)와 `outputs/stage1/e1/norm_stats.{json,csv}`는 커밋에 넣어 `push_code.sh`로 올린다.
+
+Mac 준비 (이미 있으면 검증만 한다. 스레드 1개):
+1. `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run python scripts/build_batch_plans.py --config configs/e1_p1.yaml` (30개 PASS. 없을 때만 `--write`)
+2. `LOGMEL_CACHE_DIR=<CREMA-D 캐시> OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run python scripts/compute_norm_stats.py --config configs/e1_p1.yaml` ("이미 같은 내용")
+3. smoke: `LOGMEL_CACHE_DIR=<CREMA-D 캐시> OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run python -m src.train --fold 0 --seed 2026 --model A --config configs/e1_p1.yaml --smoke-steps 2 --no-pretrained --device cpu --run-group smoke_e1 --runs-dir <저장소 밖 폴더>` (`--model B`는 e1.models 밖이라 거부한다)
+4. `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run pytest -q tests/test_e1.py`, 그 뒤 코드, 설정, plan, 통계를 커밋한다.
+
+| 순서 | 위치 | 명령 | 내용 |
+|---|---|---|---|
+| 1 | Mac | `scripts/remote/push_code.sh "<ssh 대상>" <커밋>` | E1 입력이 든 커밋을 올린다 |
+| 2 | Mac | `scripts/remote/push_inputs.sh "<ssh 대상>"` | CREMA-D 캐시 (v2와 같다). MELD, RAVDESS는 올리지 않는다 |
+| 3 | 인스턴스 | `bash scripts/remote/setup.sh` | v2와 같다 |
+| 4 | 인스턴스 | `bash scripts/remote/launch.sh e1` | `scripts/e1/remote_e1.sh`: preflight(`--config configs/e1_p1.yaml`), pytest, dry-run, GPU마다 조각 하나(`run_final_cv.py --models A --shard 1/2 --devices cuda:0`, `--shard 2/2 --devices cuda:1`), 합치기(학습 없이 15회 판정과 export), 게이트 `/workspace/logs/e1_p1_gate.json`. run group `e1_p1`, 실행 폴더 `/workspace/runs/e1_p1/`. 한 조각에 실패 기록이 생기면 다른 조각은 다음 실행을 시작하지 않는다. 다시 돌리면 끝난 실행은 건너뛰고 끊긴 실행은 이어 간다 |
+| 5 | Mac | `scripts/remote/status.sh "<ssh 대상>"` | "추가 실험 E1" 절에 조각별, 합친 상태 파일과 게이트 |
+| 6 | 인스턴스 | 아래 평가 명령 (`--device cuda:0`) | 게이트 뒤. `/workspace/logs/e1_eval/`에 쓰면 7에서 함께 가져온다 |
+| 7 | Mac | `scripts/remote/fetch_results.sh "<ssh 대상>" <저장소 밖 폴더>` | runs(best.pt, last.pt 포함 약 2 GB), export, logs |
+
+평가 (`scripts/eval_e1.py`. 출력 JSON이나 옆의 `<이름>_predictions.csv`, `<이름>_metrics.csv` 가운데 하나라도 있으면 쓰지 않는다. 15회가 모두 complete가 아니거나 지금 `src/`, `configs/`가 학습 커밋과 다르면 멈춘다. last.pt는 없어도 된다):
+- 인스턴스 (`/workspace/repo_<커밋 12자리>/`에서): `export PATH=/workspace/tools/uv-0.13.13:$PATH && LOGMEL_CACHE_DIR=/workspace/inputs/logmel OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run --frozen python scripts/eval_e1.py --runs-dir /workspace/runs --run-group e1_p1 --config configs/e1_p1.yaml --device cuda:0 --out /workspace/logs/e1_eval/e1_p1.json`
+- Mac (7 뒤, 같은 커밋에서): `LOGMEL_CACHE_DIR=<CREMA-D 캐시> OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run python scripts/eval_e1.py --runs-dir <저장소 밖 폴더>/runs --run-group e1_p1 --config configs/e1_p1.yaml --device cpu --out <저장소 밖 폴더>/e1_eval_cpu/e1_p1.json`. CPU 스레드 1개로 clip 약 2만 개를 예측하며 10분 안팎으로 어림한다. GPU 결과와 바이트 단위로 같지 않을 수 있다 (같은 장치에서만 같다).
+- 출력: seen(fold의 train 화자)과 unseen(test 화자) 평가 문장의 pooled Macro-F1, UAR, accuracy, seed 평균, 불이익 seen 빼기 unseen과 화자 cluster bootstrap 95% CI(10,000회, seed 2026, 한 표본을 두 집합과 모든 seed에 함께 쓴다), 클래스별 F1. 크기는 v2 P1 OOF Macro-F1의 B 빼기 A(`docs/results.md`)와 나란히 보고한다.
