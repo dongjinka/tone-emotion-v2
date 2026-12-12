@@ -7,9 +7,11 @@ dependencies = [
     "numpy>=2.4.6",
     "pandas>=3.1.2",
     "pyyaml>=6.0.4",
+    "safetensors>=0.8.0",
     "scikit-learn>=1.9.1",
     "torch>=2.15.0",
     "torchvision>=0.29.2",
+    "transformers>=5.27.1",
 ]
 
 [tool.uv]
