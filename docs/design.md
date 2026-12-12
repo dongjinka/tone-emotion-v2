@@ -159,4 +159,5 @@ v2 결과와 `docs/results.md` 7절의 사후 분석을 본 뒤 정했다. 1절�
 - E3-W: 사전학습 설정의 dropout(hidden, attention, feature projection 0.1)을 그대로 둔다. 고정한 config.json 값과 다르면 학습을 멈춘다. 학습 중 시간 마스크는 HF 함수를 쓰되 (seed, fold, epoch, step)에서 만든 seed로 뽑아 A와 B가 같은 마스크를 받는다. 학습하는 파라미터는 Transformer, 위치 conv, feature projection, masked_spec_embed다.
 - E3-T: fbank는 transformers의 NumPy 경로로 만든다. torchaudio 2.11의 Kaldi fbank와 clip 20개를 비교한 최대 차이는 1.14e-3(log 값), 정규화 뒤 1.25e-4다. 128 bin 가운데 bin 3은 필터가 FFT 칸 사이에 끼어 늘 바닥값이며 torchaudio도 같다. attention은 결정성을 위해 eager 구현을 쓴다. 정규화는 fold 통계가 아니라 AudioSet 상수다.
 - E3-L: 바닥값 판정 허용 오차는 1e-6 dB이고 계산은 float64다. 통계 파일에 정규화 규칙의 sha256을 남겨 v2 통계와 섞이지 않게 한다.
+- E3-W, E3-T 공통 (E3-W 첫 실행이 학습 전에 멈춘 뒤, 두 실험의 결과를 보기 전에 정함): 사전학습 모델은 `use_kernels=False`로 읽는다. transformers 5.27.1은 kernels 패키지가 있으면 이 값을 켜고, GPU에서 `model.train()` 때 Hub의 `kernels-community/activation`을 받아 GELU를 바꿔 끼우려 한다. 오프라인이라 A와 B가 첫 step 전에 끝났다. 고정하지 않은 외부 코드를 받지 않고 Mac에서 시험한 PyTorch 연산 그대로 학습하려고 끈다 (커밋 `54b6492`). E3-L은 transformers를 쓰지 않아 영향이 없다.
 
