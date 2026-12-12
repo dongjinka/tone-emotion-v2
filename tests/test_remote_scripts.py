@@ -78,7 +78,7 @@ def sha(data):
 
 # ---------- 정적 검사 ----------
 def test_script_set_and_modes():
-    assert sorted(p.name for p in REMOTE.iterdir()) == sorted([*ALL_SCRIPTS, "inputs.sha256"])
+    assert sorted(p.name for p in REMOTE.iterdir()) == sorted([*ALL_SCRIPTS, "inputs.sha256", "inputs_e3.sha256"])
     for name in (*MAC_SCRIPTS, *INSTANCE_SCRIPTS):
         assert os.access(REMOTE / name, os.X_OK), name
 
@@ -110,8 +110,8 @@ def test_shellcheck_if_installed():
     assert r.returncode == 0, r.stdout + r.stderr
 
 
-def inputs_sha256():
-    lines = (REMOTE / "inputs.sha256").read_text(encoding="utf-8").splitlines()
+def inputs_sha256(name="inputs.sha256"):
+    lines = (REMOTE / name).read_text(encoding="utf-8").splitlines()
     assert all(re.fullmatch(r"[0-9a-f]{64}  [a-z_]+/[A-Za-z0-9._-]+", ln) for ln in lines), lines
     got = {ln.split("  ")[1]: ln.split("  ")[0] for ln in lines}
     assert len(got) == len(lines)
@@ -148,6 +148,46 @@ def test_inputs_sha256_matches_fixed_records():
     w = Path(torch.hub.get_dir()) / "checkpoints" / wname
     if w.is_file():
         assert sha(w.read_bytes()) == got[f"checkpoints/{wname}"]
+
+
+# E3 입력 (inputs_e3.sha256): 접두어 -> (데이터 파일, 위치 환경변수, 목록 파일, clip 수). 접두어는 원격 /workspace/inputs/ 아래
+# 폴더 이름이고 로컬 기본 위치는 outputs/cache/<접두어>다. E3-L은 v2 logmel과 meld_logmel(inputs.sha256)을 그대로 쓴다
+E3_INPUTS = {
+    "crema_wave": ("wave.npy", "CREMA_WAVE_CACHE_DIR", "manifests/crema_voice_perceived_manifest.csv", 6783),
+    "meld_wave": ("wave.npy", "MELD_WAVE_CACHE_DIR", "manifests/meld_test_eval_list.csv", 2294),
+    "ravdess_wave": ("wave.npy", "RAVDESS_WAVE_CACHE_DIR", "manifests/ravdess_eval_list.csv", 1056),
+    "ast_fbank": ("logmel.npy", "AST_FBANK_CACHE_DIR", "manifests/crema_voice_perceived_manifest.csv", 6783),
+    "meld_ast_fbank": ("logmel.npy", "MELD_AST_FBANK_CACHE_DIR", "manifests/meld_test_eval_list.csv", 2294),
+    "ravdess_ast_fbank": ("logmel.npy", "RAVDESS_AST_FBANK_CACHE_DIR", "manifests/ravdess_eval_list.csv", 1056),
+    "ravdess_logmel": ("logmel.npy", "RAVDESS_LOGMEL_CACHE_DIR", "manifests/ravdess_eval_list.csv", 1056),
+}
+
+
+def test_inputs_e3_sha256_matches_cache_meta():
+    """inputs_e3.sha256(E3에 새로 올리는 캐시의 기준)은 접두어 7개 x 파일 3개이고 inputs.sha256과 겹치지 않는다. E3-L의 고정
+    통계(outputs/stage1/e3_l/norm_stats.json)는 v2 logmel(inputs.sha256)과 같은 캐시를 가리킨다. 이 컴퓨터에 캐시가 있으면
+    (환경변수 또는 outputs/cache/<접두어>) 데이터 파일 sha256은 meta.json의 data_sha256과, index.csv와 meta.json은 파일과
+    같고, meta.json의 목록 sha256은 고정 목록 파일(manifests/)과 같으며 시험용 부분 캐시가 아니다."""
+    got = inputs_sha256("inputs_e3.sha256")
+    assert set(got) == {f"{p}/{n}" for p, (data, *_) in E3_INPUTS.items() for n in (data, "index.csv", "meta.json")}
+    assert not {k.split("/")[0] for k in got} & {k.split("/")[0] for k in inputs_sha256()}
+    stats = json.loads((REPO / "outputs" / "stage1" / "e3_l" / "norm_stats.json").read_text(encoding="utf-8"))
+    assert {f["cache_data_sha256"] for f in stats["folds"]} == {inputs_sha256()["logmel/logmel.npy"]}
+    checked = 0
+    for prefix, (data, env, list_rel, n_clips) in E3_INPUTS.items():
+        d = _cache_dir(env, f"outputs/cache/{prefix}")
+        if d is None:
+            continue
+        meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+        assert meta["data_sha256"] == got[f"{prefix}/{data}"], prefix
+        assert meta["index_sha256"] == got[f"{prefix}/index.csv"], prefix
+        for n in ("index.csv", "meta.json"):
+            assert sha((d / n).read_bytes()) == got[f"{prefix}/{n}"], (prefix, n)
+        assert meta["manifest_sha256"] == sha((REPO / list_rel).read_bytes()), prefix
+        assert meta["n_clips"] == n_clips and meta["selection"]["partial"] is False, prefix
+        checked += 1
+    if checked == 0:
+        pytest.skip("이 컴퓨터에 E3 캐시가 없다 (목록 형식과 E3-L 통계만 확인했다)")
 
 
 def test_common_values_match_config_and_code():
