@@ -13,7 +13,7 @@
   (Apple Silicon, 파일이 페이지 캐시에 있을 때)에서 두 모델 합쳐 0.3초쯤 걸려 학습 시작마다 한 번 해도 무겁지 않다. 확인 표시
   파일(marker)은 두지 않는다 (표시 파일은 가중치가 나중에 바뀌어도 맞다고 할 수 있다). 폴더에 고정 파일과 남은 임시 파일(.partial.) 말고 다른 파일이 있어도
   멈춘다 (예: transformers는 pytorch_model.bin보다 model.safetensors를 먼저 읽으므로 확인하지 않은 파일이 대신 읽힐 수 있다).
-학습 코드: load_pretrained(키, 모델 클래스)는 확인한 폴더에서 local_files_only=True로만 읽고, 그 전에 이 프로세스에
+학습 코드: load_pretrained(키, 모델 클래스)는 확인한 폴더에서 local_files_only=True, use_kernels=False로만 읽고, 그 전에 이 프로세스에
   HF_HUB_OFFLINE=1, TRANSFORMERS_OFFLINE=1을 둔다 (set_offline). 학습 코드는 네트워크를 쓰지 않는다. transformers는
   load_pretrained 안에서 처음 import하며, 이 모듈의 다른 부분은 표준 라이브러리만 쓴다 (scripts/fetch_weights.py).
 """
@@ -268,11 +268,16 @@ def set_offline():
 
 
 def load_pretrained(key, model_cls, root=None, **kwargs):
-    """확인한 폴더에서 model_cls.from_pretrained(폴더, local_files_only=True, **kwargs). 네트워크를 쓰지 않는다."""
+    """확인한 폴더에서 model_cls.from_pretrained(폴더, local_files_only=True, use_kernels=False, **kwargs). 네트워크를 쓰지 않는다.
+    use_kernels=False: transformers 5는 use_kernels 기본값이 켜짐이라 kernels 패키지가 있으면 GPU에서 model.train() 때
+    kernels-community 커널을 받으려 한다. 고정하지 않은 외부 코드를 받지 않고 CPU에서 시험한 PyTorch 연산 그대로 학습하려고 끈다."""
     set_offline()
     if "local_files_only" in kwargs and kwargs["local_files_only"] is not True:
         raise WeightsError("local_files_only는 True만 받는다")
+    if "use_kernels" in kwargs and kwargs["use_kernels"] is not False:
+        raise ValueError("use_kernels는 False만 받는다 (Hub 커널을 쓰지 않는다)")
     kwargs["local_files_only"] = True
+    kwargs["use_kernels"] = False
     d = verified_dir(key, root)
     return model_cls.from_pretrained(str(d), **kwargs)
 

@@ -1,7 +1,8 @@
 """E3 사전학습 가중치의 고정과 확인: src/pretrained_hf.py, scripts/fetch_weights.py (docs/design.md 14.3절, 14.4절).
 
 네트워크를 쓰지 않는다 (urllib.request.urlopen을 막는다). 작은 가짜 모델 파일을 임시 HF_WEIGHTS_DIR에 두고 대조, 덮어쓰기
-금지, 가짜 opener로 내려받기, load_pretrained의 오프라인 읽기, --check 종료 코드를 본다. 실제 가중치 파일은 읽지 않는다.
+금지, 가짜 opener로 내려받기, load_pretrained의 오프라인 읽기와 Hub 커널 끄기, --check 종료 코드를 본다. 실제 가중치 파일은
+Hub 커널 테스트(test_real_load_never_uses_hub_kernels)에서만 읽으며 고정 폴더가 없거나 다르면 skip한다.
 """
 import hashlib
 import importlib.util
@@ -270,10 +271,56 @@ def test_load_pretrained_is_offline_and_verified(fake, monkeypatch):
     assert FakeModelCls.calls == []
     d = put(root, model)
     assert P.load_pretrained("fake", FakeModelCls, max_length=512) == "loaded"
-    assert FakeModelCls.calls == [(str(d.resolve()), {"max_length": 512, "local_files_only": True},
+    assert FakeModelCls.calls == [(str(d.resolve()), {"max_length": 512, "local_files_only": True, "use_kernels": False},
                                    {k: "1" for k in P.OFFLINE_ENV})]
     with pytest.raises(P.WeightsError, match="local_files_only"):
         P.load_pretrained("fake", FakeModelCls, local_files_only=False)
+
+
+@pytest.mark.parametrize("value", [True, None, 1, 0])
+def test_load_pretrained_rejects_hub_kernels(fake, value, monkeypatch):
+    """use_kernels는 False만 받는다. 다른 값이면 from_pretrained를 부르지 않고 ValueError."""
+    model, root = fake
+    d = put(root, model)
+    for k in P.OFFLINE_ENV:
+        monkeypatch.setenv(k, "1")
+    FakeModelCls.calls = []
+    with pytest.raises(ValueError, match="use_kernels"):
+        P.load_pretrained("fake", FakeModelCls, use_kernels=value)
+    assert FakeModelCls.calls == []
+    assert P.load_pretrained("fake", FakeModelCls, use_kernels=False) == "loaded"
+    assert [c[:2] for c in FakeModelCls.calls] == [(str(d.resolve()), {"use_kernels": False, "local_files_only": True})]
+
+
+@pytest.mark.parametrize("key", ["wavlm_base_plus", "ast_audioset"])
+def test_real_load_never_uses_hub_kernels(key, monkeypatch):
+    """transformers는 kernels 패키지가 있으면 use_kernels 기본값을 True로 잡고 model.train() 때 Hub 커널로 바꾼다 (GPU에서는
+    kernels-community 커널을 받으려 해 오프라인에서 멈췄다). 고정 가중치를 load_pretrained로 읽은 모델은 읽을 때도 train()과
+    eval() 뒤에도 use_kernels가 False이고 kernelize를 한 번도 부르지 않는다."""
+    try:
+        P.verify(key)
+    except P.WeightsError as e:
+        pytest.skip(f"{key} 가중치 폴더가 없거나 고정 값과 다르다: {e}")
+    for k in P.OFFLINE_ENV:
+        monkeypatch.setenv(k, "1")
+    import transformers
+    import transformers.modeling_utils as mu
+    hub = sys.modules["huggingface_hub.constants"]
+    monkeypatch.setattr(hub, "HF_HUB_OFFLINE", hub.HF_HUB_OFFLINE)
+
+    def deny(*a, **k):
+        raise AssertionError("Hub 커널로 바꾸려 했다 (kernelize)")
+
+    monkeypatch.setattr(mu, "kernelize", deny)
+    cls = {"wavlm_base_plus": transformers.WavLMModel, "ast_audioset": transformers.ASTModel}[key]
+    m = P.load_pretrained(key, cls)
+    assert isinstance(m, cls) and m.use_kernels is False and not m.training
+    m.train()
+    assert m.training and m.use_kernels is False
+    m.eval()
+    assert not m.training and m.use_kernels is False
+    with pytest.raises(ValueError, match="use_kernels"):
+        P.load_pretrained(key, cls, use_kernels=True)
 
 
 # ---------- CLI ----------
