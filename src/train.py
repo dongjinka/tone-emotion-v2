@@ -108,6 +108,7 @@ from src.batch_sampler import (BatchPlanError, PlanBatchSampler, SamplerStopErro
 from src.config import (DEFAULT_CONFIG, REPO, cache_dir, feature_config_hash, json_bytes, repo_path, set_cpu_threads,
                         sha256_bytes, sha256_file, validate)
 from src.dataset import CremaLogMelDataset, ManifestError, load_fold, load_manifest
+from src.level_norm import level_settings
 from src.losses import (sac_diagnostics, soft_cross_entropy, speaker_aware_contrastive_loss,
                         summarize_diagnostics)
 from src.metrics import classification_metrics
@@ -201,6 +202,14 @@ def _augment_ok(cfg):
         return False
 
 
+def _level_ok(cfg):
+    try:
+        level_settings(cfg)
+        return True
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 def check_train_config(cfg):
     """학습 루프가 지원하는 설정인지. 어기면 RunError (설정이 실제 동작과 다른 말을 하지 않게)."""
     lo, op, sc, tr, rt, rn = cfg["loss"], cfg["optimizer"], cfg["scheduler"], cfg["training"], cfg["runtime"], cfg["runs"]
@@ -218,6 +227,8 @@ def check_train_config(cfg):
         ("loss.lambda_sac는 0보다 큰 유한한 값", _is_pos_real(lo.get("lambda_sac"))),
         ("loss.temperature는 0보다 큰 유한한 값", _is_pos_real(lo.get("temperature"))),
         ("augment는 specaugment이고 값이 규칙에 맞다 (src.augment.augment_settings)", _augment_ok(cfg)),
+        ("normalization.level은 none(기본) 또는 utterance_mean이고 utterance_mean이면 level_floor_atol이 0 이상 "
+         "(src.level_norm.level_settings)", _level_ok(cfg)),
         ("optimizer.name은 AdamW", op.get("name") == "AdamW"),
         ("optimizer.lr_backbone, lr_heads는 0보다 큰 값",
          _is_pos_real(op.get("lr_backbone")) and _is_pos_real(op.get("lr_heads"))),

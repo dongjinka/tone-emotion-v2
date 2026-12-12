@@ -5,6 +5,8 @@
     last.pt는 쓰지 않고 없어도 된다.
   입력: scripts/build_ravdess_cache.py가 만든 정규화 전 log-mel (16 kHz, 앞에서부터 4.5초). 모델마다 그 모델이 학습한 fold의
     train 통계(outputs/stage1/norm_stats.json)로 정규화하고 오른쪽을 0으로 채운다. MELD와 같은 src.meld.MeldLogMelDataset을 쓴다.
+    설정의 normalization.level이 utterance_mean(E3-L, configs/e3_l.yaml)이면 통계는 그 설정의 cache.stage1_dir에 있고, 정규화
+    전에 clip의 바닥값이 아닌 bin 평균을 뺀다 (src/level_norm.py, docs/design.md 14.5).
   추론: src.evaluate.infer 그대로 (eval 모드, inference_mode, autocast 끔, float32, 모델 입력은 x와 n_real뿐). 예측은 float32
     logits의 argmax(같은 값이면 앞 클래스), 확률은 src.evaluate.softmax64 (float64).
   지표: src/evaluate.py compute_metrics의 MELD 집계와 같다. 모델(fold, seed)마다 Macro-F1, UAR, accuracy, 클래스별 recall
@@ -82,6 +84,8 @@ INFERENCE_CODE = {
     "src/models.py": None,
     "src/dataset.py": ("make_input",),
     "src/meld.py": ("MeldLogMelDataset",),
+    "src/level_norm.py": ("level_of", "floor_db", "level_settings", "settings_sha256", "utterance_mean", "UtteranceCenter",
+                          "center_of", "check_stats", "input_transform"),  # E3-L (MeldLogMelDataset이 부른다)
     "src/audio_features.py": ("Moments", "IndexRow", "_parse_index", "LogMelCache", "NormStats", "load_norm_stats"),
     "src/train.py": ("load_checkpoint",),
     "src/evaluate.py": ("infer", "softmax64", "_load_model"),

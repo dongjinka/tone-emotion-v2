@@ -10,6 +10,8 @@ MELD train과 dev는 이 모듈이 열지 않는다.
   자리에 평가 목록의 sha256이 들어 있다 (src.audio_features.LogMelCache가 대조한다).
 정규화: 모델이 학습한 fold의 train 통계(NormStats)를 그대로 쓴다. MELD 자체의 통계는 계산하지 않는다.
   캐시 index의 clip별 값(build_cache가 늘 쓰는 감사용 값)도 읽지 않는다.
+  설정의 normalization.level이 utterance_mean(E3-L)이면 학습과 같이 clip의 바닥값이 아닌 bin 평균을 먼저 뺀다
+  (src/level_norm.py). RAVDESS(scripts/eval_ravdess.py)도 이 Dataset을 쓴다.
 """
 import csv
 import json
@@ -23,6 +25,7 @@ from torch.utils.data import Dataset
 from src.audio_features import CacheMismatchError
 from src.config import repo_path, sha256_file
 from src.dataset import make_input
+from src.level_norm import input_transform
 
 MELD_LIST_COLUMNS = ("clip_id", "wav_path", "dialogue_id", "utterance_id", "meld_speaker", "meld_emotion", "label_id",
                      "n_samples", "duration_sec")
@@ -114,6 +117,7 @@ class MeldLogMelDataset(Dataset):
         self.labels = list(meld_list.label)
         f, nz = cfg["features"], cfg["normalization"]
         self.n_frames, self.pad_value = f["n_frames"], nz["pad_value"]
+        self.level = input_transform(cfg, stats)  # E3-L 발화 단위 음량 정규화 (src/level_norm.py). v2는 None
 
     def __len__(self):
         return len(self.clip_ids)
@@ -121,7 +125,8 @@ class MeldLogMelDataset(Dataset):
     def __getitem__(self, i):
         c = self.clip_ids[i]
         raw = self.cache.get(c)
-        x = make_input(raw, self.stats.mean, self.stats.std, self.n_frames, self.pad_value)
+        x = make_input(raw if self.level is None else self.level(raw), self.stats.mean, self.stats.std, self.n_frames,
+                       self.pad_value)
         return {"x": x, "n_real": raw.shape[1], "label": torch.tensor(self.labels[i], dtype=torch.long), "clip_id": c}
 
 

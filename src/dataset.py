@@ -13,6 +13,7 @@ held_out으로 표시한다. 학습과 선택이 clip을 고르는 곳은 모두
 Dataset의 입력 만들기 (design.md 3절)
   1. 캐시에서 정규화 전 log-mel의 실제 프레임 [n_mels, n_real]을 읽는다.
   2. 그 fold의 train 통계(전역 scalar 평균, 표준편차)로 정규화한다. val과 test에도 train 통계를 쓴다.
+     설정의 normalization.level이 utterance_mean(E3-L)이면 그 전에 clip의 바닥값이 아닌 bin 평균을 뺀다 (src/level_norm.py).
   3. 정규화한 뒤 부족한 프레임을 오른쪽에 pad_value(0)로 채워 n_frames(451)로 만든다. 보간하지 않는다.
   4. 1채널 [1, n_mels, n_frames]로 낸다. 3채널로 바꾸는 일(복제나 어댑터)은 모델이 한다 (src/models.py).
 """
@@ -27,6 +28,7 @@ from torch.utils.data import Dataset
 
 from src.audio_features import CacheMismatchError, LeakageError
 from src.config import repo_path, sha256_file
+from src.level_norm import input_transform
 from src.soft_labels import SoftLabelError
 
 MANIFEST_COLUMNS = ("clip_id", "wav_path", "speaker_id", "label_id")  # 읽는 열은 이것뿐이다
@@ -264,6 +266,7 @@ class CremaLogMelDataset(Dataset):
                 raise SoftLabelError(str(e)) from e
         f, nz = cfg["features"], cfg["normalization"]
         self.n_frames, self.pad_value = f["n_frames"], nz["pad_value"]
+        self.level = input_transform(cfg, stats)  # E3-L 발화 단위 음량 정규화 (src/level_norm.py). v2는 None
 
     def __len__(self):
         return len(self.clip_ids)
@@ -271,7 +274,8 @@ class CremaLogMelDataset(Dataset):
     def __getitem__(self, i):
         c = self.clip_ids[i]
         raw = self.cache.get(c)
-        x = make_input(raw, self.stats.mean, self.stats.std, self.n_frames, self.pad_value)
+        x = make_input(raw if self.level is None else self.level(raw), self.stats.mean, self.stats.std, self.n_frames,
+                       self.pad_value)
         out = {"x": x, "n_real": raw.shape[1], "label": torch.tensor(self.labels[i], dtype=torch.long),
                "speaker_id": torch.tensor(self.speaker_ids[i], dtype=torch.long), "clip_id": c}
         if self.soft is not None:
