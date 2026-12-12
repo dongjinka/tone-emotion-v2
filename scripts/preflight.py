@@ -13,14 +13,22 @@
   data          manifest와 fold 파일 sha256을 manifest_meta.json과 대조한다 (src.dataset.load_manifest, load_fold)
   soft_labels   manifests/soft_labels.csv를 soft_labels_meta.json, manifest와 대조한다 (src.soft_labels.load_soft_labels.
                 학습과 같은 검사)
-  cache         캐시 폴더의 logmel.npy sha256이 meta.json과 같은가(src.audio_features.LogMelCache, verify_data),
-                outputs/stage1/norm_stats.json의 fold별 cache_data_sha256이 그 캐시와 같은가(load_norm_stats와
-                src.dataset.CremaLogMelDataset의 train 역할 검사. 학습과 같은 검사다)
-  batch_plans   manifests/batch_plans/에 fold x training.seeds 쌍이 모두 있고 다른 파일이 없는가, 그리고
+  cache         입력 종류(input.kind)마다 학습과 같은 캐시와 Dataset 검사 (src.train.Data와 같은 클래스)
+                logmel     캐시 폴더의 logmel.npy sha256이 meta.json과 같은가(src.audio_features.LogMelCache, verify_data),
+                           설정 cache.stage1_dir의 norm_stats.json의 fold별 cache_data_sha256이 그 캐시와 같은가
+                           (load_norm_stats와 src.dataset.CremaLogMelDataset의 train 역할 검사. normalization.level 검사 포함)
+                waveform   파형 캐시(E3-W, src.input_waveform.WaveCache)의 wave.npy sha256, 시험용 부분 캐시가 아닌가,
+                           fold마다 CremaWaveDataset의 train 역할 검사 (정규화 통계는 없다)
+                ast_fbank  AST fbank 캐시(E3-T, src.input_ast.AstFbankCache)의 sha256, 시험용 부분 캐시가 아닌가, fold마다
+                           AudioSet 고정 정규화(fixed_norm)와 CremaAstDataset의 train 역할 검사
+  batch_plans   manifests/batch_plans/에 fold x training.seeds 쌍이 모두 있고 다른 파일이 없는가 (같은 fold의 다른 seed plan은
+                허용하고 값에 남긴다: E3는 v2 plan 폴더에서 seed 2026만 쓴다), 그리고
                 scripts/build_batch_plans.py 검증 모드(--seeds training.seeds)가 통과하는가 (다시 계산한 plan이 바이트 단위로
                 같은지와 읽기 검사. 다른 플랫폼에서 재계산한 plan이 같은지도 여기서 확인된다)
-  weights       설정이 사전학습 가중치를 쓰면 torch hub 캐시에 가중치 파일이 있고 sha256이 파일 이름의 접두어와 맞는가
-                (src.train.pretrained_weights_record). 없으면 둘 곳(경로)을 알려 주고 fail
+  weights       설정이 사전학습 가중치를 쓰면 확인한다 (src.train.backbone_weights_record, 학습과 같은 함수). resnet18은 torch hub
+                캐시에 가중치 파일이 있고 sha256이 파일 이름의 접두어와 맞는가 (src.train.pretrained_weights_record).
+                wavlm_base_plus와 ast_audioset은 HF_WEIGHTS_DIR(없으면 outputs/weights)의 고정 파일 크기와 sha256
+                (src/pretrained_hf.py). 없거나 다르면 둘 곳(경로)을 알려 주고 fail
   runs_dir      실행 기록 위치(--runs-dir, 환경변수 RUNS_DIR, 설정 runs.dir)에 쓸 수 있는가. 남은 디스크 공간(숫자만)
 산출물: --out (기본 <runs dir>/preflight/preflight_<UTC 시각>[_n].json). 기존 파일을 덮어쓰지 않는다.
 
@@ -28,9 +36,11 @@
 
 사용법 (저장소 루트에서)
   LOGMEL_CACHE_DIR=/workspace/inputs/logmel RUNS_DIR=/workspace/runs python scripts/preflight.py --config configs/v2_p1.yaml
+  E3: 그 설정의 cache.dir_env(CREMA_WAVE_CACHE_DIR, AST_FBANK_CACHE_DIR)와 HF_WEIGHTS_DIR을 주고 --config configs/e3_<w|t>.yaml
 """
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -47,11 +57,13 @@ import torch  # noqa: E402
 import src.train as T  # noqa: E402
 from src.audio_features import LogMelCache, clip_list_sha256, load_norm_stats  # noqa: E402
 from src.batch_sampler import plan_file_names  # noqa: E402
-from src.config import DEFAULT_CONFIG, cache_dir, json_bytes, repo_path, sha256_bytes, sha256_file  # noqa: E402
+from src.config import (DEFAULT_CONFIG, cache_dir, input_kind, json_bytes, repo_path, sha256_bytes,  # noqa: E402
+                        sha256_file)
 from src.dataset import CremaLogMelDataset, load_fold, load_manifest  # noqa: E402
 from src.soft_labels import load_soft_labels  # noqa: E402
 
 PASS, WARN, FAIL, SKIP = "pass", "warn", "fail", "skip"
+HF_BACKBONES = ("wavlm_base_plus", "ast_audioset")  # 가중치를 HF_WEIGHTS_DIR에서 확인하는 백본 (src/pretrained_hf.py)
 PLAN_SCRIPT = REPO / "scripts" / "build_batch_plans.py"
 EXIT_OK, EXIT_FAIL = 0, 1
 
@@ -154,6 +166,9 @@ def check_soft_labels(it, cfg, src, man):
 
 
 def check_cache(it, cfg, src, man, folds):
+    kind = input_kind(cfg)
+    if kind in ("waveform", "ast_fbank"):
+        return check_e3_cache(it, cfg, src, man, folds, kind)
     cdir = Path(src.cache_dir) if src.cache_dir is not None else cache_dir(cfg)
     stats_path = Path(src.stats_path) if src.stats_path is not None \
         else repo_path(cfg["cache"]["stage1_dir"]) / T.NORM_STATS_FILE
@@ -191,6 +206,42 @@ def check_cache(it, cfg, src, man, folds):
                               "cache_data_sha256과 같다", vals)
 
 
+def check_e3_cache(it, cfg, src, man, folds, kind):
+    """파형(E3-W)과 AST fbank(E3-T) 캐시. src.train.Data와 같은 클래스로 열고 fold마다 train Dataset을 만든다."""
+    cdir = Path(src.cache_dir) if src.cache_dir is not None else cache_dir(cfg)
+    vals = {"input_kind": kind, "cache_dir": str(cdir), "cache_dir_env": cfg["cache"]["dir_env"],
+            "cache_dir_env_set": bool(os.environ.get(cfg["cache"]["dir_env"])), "stats_path": None}
+    if kind == "waveform":
+        from src.input_waveform import CremaWaveDataset, WaveCache as cache_cls
+
+        def train_ds(fold, cache):
+            CremaWaveDataset(cfg, fold, "train", man, cache)
+    else:
+        from src import input_ast as IA
+        cache_cls = IA.AstFbankCache
+
+        def train_ds(fold, cache):
+            IA.CremaAstDataset(cfg, fold, "train", man, cache, IA.fixed_norm(cfg, fold.fold_id, cache))
+    try:
+        cache = cache_cls(cdir, cfg, man.sha256, True)  # 데이터 파일 sha256을 meta.json과 대조한다
+    except Exception as e:  # noqa: BLE001
+        it.add("cache", FAIL, f"캐시 {cdir}를 열지 못했다 {type(e).__name__}: {e}", vals)
+        return
+    vals.update({"cache_data_sha256": cache.data_sha256, "cache_format": cache.meta.get("cache_format"),
+                 "index_sha256": cache.meta.get("index_sha256"), "partial": cache.partial})
+    problems = [f"{cdir}는 시험용 부분 캐시(selection.partial)다. 학습에 쓰지 않는다"] if cache.partial else []
+    for fold in folds:
+        try:
+            train_ds(fold, cache)  # 학습과 같은 manifest, 캐시 대조 (Dataset이 캐시에 없는 clip이나 누수를 막는다)
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"fold {fold.fold_id}: {type(e).__name__}: {e}")
+    if problems:
+        it.add("cache", FAIL, "; ".join(problems), vals)
+    else:
+        it.add("cache", PASS, f"{kind} 캐시 데이터 sha256 {cache.data_sha256}가 meta.json과 같고 fold {len(folds)}개의 "
+                              "train Dataset 검사를 통과했다", vals)
+
+
 def plan_script_command(config_path, seeds):
     return [sys.executable, str(PLAN_SCRIPT), "--config", str(Path(config_path).resolve()),
             "--seeds", *[str(s) for s in seeds]]
@@ -205,10 +256,17 @@ def run_plan_script(config_path, seeds):
 def check_plans(it, cfg, config_path, plan_runner):
     plans_dir = repo_path(cfg["sampler"]["batch_plans_dir"])
     seeds = cfg["training"]["seeds"]
-    want = {n for f in range(cfg["data"]["n_folds"]) for s in seeds for n in plan_file_names(f, s)}
+    n_folds = cfg["data"]["n_folds"]
+    want = {n for f in range(n_folds) for s in seeds for n in plan_file_names(f, s)}
     have = {p.name for p in plans_dir.iterdir() if not p.name.startswith(".")} if plans_dir.is_dir() else set()
-    missing, extra = sorted(want - have), sorted(have - want)
-    vals = {"plans_dir": str(plans_dir), "n_expected_files": len(want), "missing": missing, "extra": extra}
+    missing = sorted(want - have)
+    # 같은 fold의 다른 seed plan (예: E3는 seed 2026만 쓰고 폴더에는 v2의 seed 2027, 2028 plan도 있다). 학습은 읽지 않는다
+    other = {n for n in have - want
+             if (m := re.fullmatch(r"fold(\d+)_seed(\d+)\.(npy|json)", n)) and int(m.group(1)) < n_folds
+             and int(m.group(2)) not in seeds and n in plan_file_names(int(m.group(1)), int(m.group(2)))}
+    extra = sorted(have - want - other)
+    vals = {"plans_dir": str(plans_dir), "n_expected_files": len(want), "missing": missing, "extra": extra,
+            "other_seed_files": sorted(other)}
     rc, text = plan_runner(config_path, seeds)
     vals.update({"script_returncode": rc, "script_output": text})
     tail = [ln for ln in text.splitlines() if ln.startswith(("PASS", "FAIL"))]
@@ -226,7 +284,8 @@ def check_plans(it, cfg, config_path, plan_runner):
         it.add("batch_plans", FAIL, "; ".join(problems), vals)
     else:
         it.add("batch_plans", PASS, f"{plans_dir}의 plan {n_pairs}쌍: 재계산 대조와 읽기 검사 통과 "
-                                    f"(PASS 줄 {vals['script_pass_lines']}개)", vals)
+                                    f"(PASS 줄 {vals['script_pass_lines']}개)"
+                                    + (f". 설정 밖 seed의 plan 파일 {len(other)}개는 읽지 않는다" if other else ""), vals)
 
 
 def weights_target():
@@ -235,6 +294,9 @@ def weights_target():
 
 
 def check_weights(it, cfg):
+    backbone = cfg["model"]["backbone"]
+    if backbone in HF_BACKBONES:
+        return check_hf_weights(it, cfg, backbone)
     target = weights_target()
     vals = {"expected_path": str(target), "url": T.PRETRAINED_WEIGHTS.url,
             "torch_home_env": os.environ.get("TORCH_HOME")}
@@ -250,6 +312,26 @@ def check_weights(it, cfg):
         return
     vals.update(rec)
     it.add("weights", PASS, f"{target} sha256 {rec['sha256']} (접두어 {rec['prefix']})", vals)
+
+
+def check_hf_weights(it, cfg, backbone):
+    """E3-W(wavlm_base_plus), E3-T(ast_audioset): 학습이 시작할 때 부르는 src.train.backbone_weights_record와 같은 확인."""
+    from src import pretrained_hf as P
+    target = P.model_dir(backbone)
+    vals = {"backbone": backbone, "expected_dir": str(target), "weights_dir_env": P.ENV_DIR,
+            "weights_dir_env_set": bool(os.environ.get(P.ENV_DIR))}
+    if not cfg["model"]["pretrained"]:
+        it.add("weights", SKIP, "설정 model.pretrained가 false라 확인하지 않았다", vals)
+        return
+    try:
+        rec = T.backbone_weights_record(cfg)
+    except T.RunError as e:
+        it.add("weights", FAIL, f"{e}. 내려받지 않는다. 고정 파일을 {target}에 둔다 (scripts/remote/setup.sh가 "
+                                f"scripts/fetch_weights.py로 받아 대조한다. 위치는 환경변수 {P.ENV_DIR})", vals)
+        return
+    vals.update(rec)
+    it.add("weights", PASS, f"{target}: 고정 파일 {len(rec.get('files') or {})}개의 크기와 sha256이 같다 "
+                            f"(가중치 sha256 {rec.get('sha256')})", vals)
 
 
 def check_runs_dir(it, cfg, cli):

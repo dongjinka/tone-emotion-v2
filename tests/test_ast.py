@@ -543,3 +543,39 @@ def test_train_pair_and_verify_checkpoint(ast_pair):
     pos = [v for k, v in sd["model_state"].items() if k.endswith("position_embeddings")]
     assert [tuple(p.shape) for p in pos] == [(1, 602, 768)]
     assert ast_pair["verify_rc"] == 0
+
+
+# ---------- preflight (원격 실행 전 점검, E3-T) ----------
+def test_preflight_ast_cache(world, acfg, tmp_path, fbank, monkeypatch):
+    """preflight는 AST 캐시를 학습과 같은 클래스(AstFbankCache, fixed_norm, CremaAstDataset)로 열어 본다. 가중치는
+    HF_WEIGHTS_DIR에서 확인한다."""
+    import importlib.util
+
+    import yaml
+
+    import src.train as T
+    spec = importlib.util.spec_from_file_location("preflight_ast", repo_path("scripts/preflight.py"))
+    PF = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(PF)
+    monkeypatch.setattr(T, "git_commit_info", lambda exclude=(): None)
+    monkeypatch.setenv(T.COMMIT_ENV, "test-commit")
+    ast_world_cache(world, acfg, tmp_path, fbank)
+    c = copy.deepcopy(acfg)
+    c["data"]["n_folds"] = 2
+    c["model"]["pretrained"] = True
+    path = tmp_path / "e3_t_pf.yaml"
+    path.write_text(yaml.safe_dump(c, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    empty = tmp_path / "hf"
+    empty.mkdir()
+    monkeypatch.setenv("HF_WEIGHTS_DIR", str(empty))
+    sources = T.DataSources(manifest_path=world.manifest_path, folds_dir=world.folds_dir, cache_dir=tmp_path / "ast",
+                            soft_labels_path=world.soft_labels_path, verify_meta=False)
+    out = tmp_path / "pf.json"
+    PF.main(["--config", str(path), "--runs-dir", str(tmp_path / "runs"), "--out", str(out)], sources=sources,
+            plan_runner=lambda cp, seeds: (0, "PASS\n"))
+    items = {x["id"]: x for x in json.loads(out.read_text(encoding="utf-8"))["items"]}
+    assert items["cache"]["status"] == "pass", items["cache"]["detail"]
+    v = items["cache"]["values"]
+    assert v["input_kind"] == "ast_fbank" and v["cache_dir_env"] == "AST_FBANK_CACHE_DIR" and v["partial"] is False
+    assert v["cache_data_sha256"] == json.loads((tmp_path / "ast" / "meta.json").read_text(encoding="utf-8"))["data_sha256"]
+    assert items["weights"]["status"] == "fail" and str(empty / "ast_audioset") in items["weights"]["detail"]

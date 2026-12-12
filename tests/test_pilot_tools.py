@@ -922,6 +922,21 @@ def test_preflight_batch_plan_inventory_and_script_failure(pilot, tmp_path, env_
     assert items["batch_plans"]["values"]["script_fail_lines"] == 1
 
 
+def test_preflight_other_seed_plans_allowed(pilot, tmp_path, env_commit):
+    """설정 밖 seed의 plan 파일(E3는 v2 plan 폴더에서 seed 2026만 쓴다)은 허용하고 값에 남긴다. 설정 밖 fold는 규칙 밖이다."""
+    plans = tmp_path / "plans"
+    shutil.copytree(pilot.plans, plans)
+    for ext in ("npy", "json"):
+        shutil.copyfile(plans / f"fold0_seed{SEED}.{ext}", plans / f"fold0_seed2099.{ext}")
+    code, items, _, _ = _pf(pilot, tmp_path, _pf_config(pilot, tmp_path, plans=plans))
+    v = items["batch_plans"]["values"]
+    assert items["batch_plans"]["status"] == "pass" and code == KP.EXIT_OK
+    assert v["other_seed_files"] == ["fold0_seed2099.json", "fold0_seed2099.npy"] and v["extra"] == []
+    shutil.copyfile(plans / f"fold0_seed{SEED}.npy", plans / f"fold7_seed{SEED}.npy")
+    code, items, _, _ = _pf(pilot, tmp_path, _pf_config(pilot, tmp_path, plans=plans))
+    assert items["batch_plans"]["status"] == "fail" and items["batch_plans"]["values"]["extra"] == [f"fold7_seed{SEED}.npy"]
+
+
 def test_preflight_plan_script_command():
     cmd = KP.plan_script_command(Path("configs/v2_p1.yaml"), [2026, 2027])
     assert cmd[1] == str(REPO / "scripts" / "build_batch_plans.py")
