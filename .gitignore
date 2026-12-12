@@ -9,3 +9,4 @@ outputs/cache/
 *.pth
 wandb/
 outputs/audit/vad_test/
+outputs/weights/

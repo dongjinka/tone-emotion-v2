@@ -12,9 +12,11 @@
 #      /workspace/tools/uv-<버전>/에 둔다. 이미 있으면 버전만 확인한다. 원격 설치 스크립트를 셸로 넘기지 않는다.
 #   4. uv로 Python 3.12.14를 설치하고 uv sync --frozen (uv.lock 그대로)으로 의존성을 설치한다.
 #   5. 사전학습 가중치를 download.pytorch.org에서 받아 전체 sha256을 대조한 뒤 torch hub 캐시에 둔다. 이미 있으면 대조만 한다.
+#      E3 가중치(design.md 14.3절, 14.4절)는 scripts/fetch_weights.py가 HF_WEIGHTS_DIR=/workspace/inputs/hf_weights에 없는
+#      파일만 받고 모든 파일의 크기와 sha256을 src/pretrained_hf.py의 고정 값과 대조한다. 이미 있으면 대조만 한다.
 #   6. CREMA-D 캐시(/workspace/inputs/logmel) sha256, GPU 2개와 이름, 드라이버, CUDA 버전, torch의 CUDA를 확인한다.
 #   7. /workspace/logs/env_<UTC>.json에 환경을 기록한다 (이미지 참조, 드라이버, GPU, apt 패키지 버전, uv와 Python 버전,
-#      vast.ai 인스턴스 정보 가운데 VAST_CONTAINERLABEL과 CONTAINER_ID만).
+#      E3 가중치 파일마다 크기와 sha256, vast.ai 인스턴스 정보 가운데 VAST_CONTAINERLABEL과 CONTAINER_ID만).
 set -euo pipefail
 SCRIPT_NAME=setup.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
@@ -85,6 +87,11 @@ else
   mv "$PART" "$WEIGHTS"
 fi
 check_dir_sha "$HUB/checkpoints" checkpoints
+# E3 가중치: 받기와 대조(첫 오류에서 멈춘다), 그다음 대조만 다시 해 파일마다 크기와 sha256을 JSON 한 줄로 받는다 (7에 넣는다)
+export HF_WEIGHTS_DIR=$HF_WEIGHTS_REMOTE
+run_step "E3 가중치 내려받기와 대조" "0" uv run --frozen python scripts/fetch_weights.py
+HF_WEIGHTS_RECORD=$(uv run --frozen python scripts/fetch_weights.py --check --json) \
+  || die "E3 가중치 대조가 실패했다 (${HF_WEIGHTS_REMOTE})"
 
 # 6. 입력과 GPU
 check_dir_sha "$CACHE_REMOTE" logmel
@@ -108,7 +115,7 @@ say "torch $TORCH_CUDA"
 ENV_JSON=$LOG_DIR/env_$(utc_stamp).json
 ENVREC_IMAGE=$IMAGE ENVREC_COMMIT=$COMMIT ENVREC_GPUS=$GPUS ENVREC_DRIVER=$DRIVER ENVREC_CUDA_DRIVER=$CUDA_DRIVER \
 ENVREC_APT=$APT_VERSIONS ENVREC_UV=$UV_VERSION_LINE ENVREC_UV_SHA=$UV_TARBALL_SHA256 ENVREC_PY=$PY_VERSION \
-ENVREC_TORCH=$TORCH_CUDA ENVREC_WEIGHTS=$WEIGHTS ENVREC_LOG=$LOG_FILE \
+ENVREC_TORCH=$TORCH_CUDA ENVREC_WEIGHTS=$WEIGHTS ENVREC_HF_WEIGHTS=$HF_WEIGHTS_RECORD ENVREC_LOG=$LOG_FILE \
 ENVREC_VAST_CONTAINERLABEL=$(instance_env VAST_CONTAINERLABEL) ENVREC_CONTAINER_ID=$(instance_env CONTAINER_ID) \
   uv run --frozen python - "$ENV_JSON" <<'PY'
 import json
@@ -129,6 +136,7 @@ obj = {
     "uv_tarball_sha256": e("ENVREC_UV_SHA") or None,  # 이번 실행에서 내려받았을 때만 있다
     "python": e("ENVREC_PY"), "platform": platform.platform(), "torch_cuda": e("ENVREC_TORCH"),
     "weights": e("ENVREC_WEIGHTS"),
+    "hf_weights": json.loads(e("ENVREC_HF_WEIGHTS")),  # scripts/fetch_weights.py --check --json (파일마다 크기와 sha256)
     "instance": {"VAST_CONTAINERLABEL": e("ENVREC_VAST_CONTAINERLABEL") or None,
                  "CONTAINER_ID": e("ENVREC_CONTAINER_ID") or None},
     "log": e("ENVREC_LOG"),

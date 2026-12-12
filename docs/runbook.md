@@ -21,7 +21,7 @@
 |---|---|---|---|
 | 1 | Mac | `scripts/remote/push_code.sh "<ssh 대상>" <커밋>` | git bundle로 코드를 올린다. 토큰을 쓰지 않는다 |
 | 2 | Mac | `scripts/remote/push_inputs.sh "<ssh 대상>"` | CREMA-D 캐시를 올리고 양쪽 sha256 대조. MELD는 올리지 않는다 |
-| 3 | 인스턴스 | `bash scripts/remote/setup.sh` | 패키지, uv sync, 가중치 대조, GPU 확인, 환경 기록 |
+| 3 | 인스턴스 | `bash scripts/remote/setup.sh` | 패키지, uv sync, 가중치(ResNet18, E3) 받기와 대조, GPU 확인, 환경 기록 |
 | 4 | 인스턴스 | `bash scripts/remote/launch.sh pilot` | pytest, preflight, P1 fold 0 seed 2026 A와 B 20 epoch, 체크포인트 재평가, 보고서 |
 | 5 | 인스턴스 | `bash scripts/remote/launch.sh final_p1`, 끝나면 `final_p2` | 조건마다 15쌍. P2는 같은 커밋의 P1 게이트가 통과여야 시작 |
 | 6 | Mac | `scripts/remote/push_meld.sh "<ssh 대상>"` | 두 게이트가 통과일 때만 MELD 캐시를 올린다 |
@@ -72,3 +72,9 @@ Mac 준비 (이미 있으면 검증만 한다. 스레드 1개):
 - 인스턴스 (`/workspace/repo_<커밋 12자리>/`에서): `export PATH=/workspace/tools/uv-0.13.13:$PATH && LOGMEL_CACHE_DIR=/workspace/inputs/logmel OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run --frozen python scripts/eval_e1.py --runs-dir /workspace/runs --run-group e1_p1 --config configs/e1_p1.yaml --device cuda:0 --out /workspace/logs/e1_eval/e1_p1.json`
 - Mac (7 뒤, 같은 커밋에서): `LOGMEL_CACHE_DIR=<CREMA-D 캐시> OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 uv run python scripts/eval_e1.py --runs-dir <저장소 밖 폴더>/runs --run-group e1_p1 --config configs/e1_p1.yaml --device cpu --out <저장소 밖 폴더>/e1_eval_cpu/e1_p1.json`. CPU 스레드 1개로 clip 약 2만 개를 예측하며 10분 안팎으로 어림한다. GPU 결과와 바이트 단위로 같지 않을 수 있다 (같은 장치에서만 같다).
 - 출력: seen(fold의 train 화자)과 unseen(test 화자) 평가 문장의 pooled Macro-F1, UAR, accuracy, seed 평균, 불이익 seen 빼기 unseen과 화자 cluster bootstrap 95% CI(10,000회, seed 2026, 한 표본을 두 집합과 모든 seed에 함께 쓴다), 클래스별 F1. 크기는 v2 P1 OOF Macro-F1의 B 빼기 A(`docs/results.md`)와 나란히 보고한다.
+
+## 추가 실험 E3 사전학습 가중치 (`docs/design.md` 14.3절, 14.4절)
+WavLM(`wavlm_base_plus`)과 AST(`ast_audioset`)의 저장소, revision, 파일마다 크기와 sha256은 `src/pretrained_hf.py`에 고정했다. 받는 곳은 환경변수 `HF_WEIGHTS_DIR`, 없으면 `outputs/weights/<키>/`(커밋하지 않는다)다. 학습 코드는 `load_pretrained`로 이 폴더의 모든 파일을 대조한 뒤 `local_files_only=True`로만 읽고 네트워크를 쓰지 않는다.
+- 받기와 대조: `python scripts/fetch_weights.py`. 없는 파일만 받는다(두 모델 약 724 MB). 이미 있는 파일은 덮어쓰지 않고 대조만 하며 다르면 멈춘다.
+- 대조만: `python scripts/fetch_weights.py --check [--only <키>]`. 없거나 다르거나 고정하지 않은 파일이 폴더에 있으면 종료 코드 1.
+- 인스턴스: `setup.sh`가 `HF_WEIGHTS_DIR=/workspace/inputs/hf_weights`로 받아 대조하고 파일마다 크기와 sha256을 환경 기록의 `hf_weights`에 남긴다.

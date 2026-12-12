@@ -179,6 +179,38 @@ def test_common_values_match_config_and_code():
     assert v["JOBS"].split() == ["pilot", "final_p1", "final_p2", "evaluate"]
 
 
+def test_setup_fetches_e3_weights_after_sync_and_resnet_and_records_them(tmp_path):
+    """setup.sh는 uv sync --frozen과 ResNet18 가중치 대조 뒤에 scripts/fetch_weights.py로 E3 가중치(design.md 14.3절,
+    14.4절)를 HF_WEIGHTS_DIR=$HF_WEIGHTS_REMOTE(/workspace/inputs/hf_weights, 저장소 밖)에 받아 대조하고, --check --json의
+    기록(파일마다 크기와 sha256)을 환경 기록의 hf_weights에 넣는다. 내려받을 주소는 src/pretrained_hf.py에만 있다."""
+    from src import pretrained_hf as P
+
+    v = common_values("HF_WEIGHTS_REMOTE", "INPUTS_DIR")
+    assert v["HF_WEIGHTS_REMOTE"] == v["INPUTS_DIR"] + "/hf_weights" == "/workspace/inputs/hf_weights"
+    assert P.ENV_DIR == "HF_WEIGHTS_DIR"
+    src = "\n".join(code_lines("setup.sh"))
+    order = [src.index('run_step "uv sync --frozen" "0" uv sync --frozen'),
+             src.index('check_dir_sha "$HUB/checkpoints" checkpoints'),
+             src.index("export HF_WEIGHTS_DIR=$HF_WEIGHTS_REMOTE\n"),
+             src.index('run_step "E3 가중치 내려받기와 대조" "0" uv run --frozen python scripts/fetch_weights.py\n'),
+             src.index("HF_WEIGHTS_RECORD=$(uv run --frozen python scripts/fetch_weights.py --check --json) \\\n"
+                       '  || die "E3 가중치 대조가'),
+             src.index("ENVREC_HF_WEIGHTS=$HF_WEIGHTS_RECORD"),
+             src.index('require_clean_tree "준비 끝"')]
+    assert order == sorted(order), order
+    assert src.count("scripts/fetch_weights.py") == 2 and "huggingface" not in src
+    # 환경 기록 파이썬에 fetch_weights.py --json 형식의 기록을 주면 hf_weights에 그대로 들어간다
+    body = heredoc("setup.sh", "tone_emotion_remote_env_v1")
+    assert '"hf_weights": json.loads(e("ENVREC_HF_WEIGHTS"))' in body
+    rec = P.record_json([{"key": "wavlm_base_plus", "repo": "r", "revision": "0" * 40, "dir": "/x",
+                          "files": {"config.json": {"size": 1, "sha256": "a" * 64}}}], root=tmp_path)
+    out = tmp_path / "env.json"
+    r = subprocess.run([sys.executable, "-I", "-", str(out)], input=body, capture_output=True, text=True,
+                       env={"ENVREC_HF_WEIGHTS": rec, "ENVREC_GPUS": "0, RTX\n", "ENVREC_APT": "git 1\n"})
+    assert r.returncode == 0, r.stderr
+    assert json.loads(out.read_text(encoding="utf-8"))["hf_weights"] == json.loads(rec)
+
+
 def test_condition_helpers():
     """condition_config, final_run_group, gate_file, job_command (common.sh). 조건 설정 파일은 저장소에 있고 학습 루프 검사를
     통과하며, 설정의 input.channel_mode가 조건과 맞다. P1 설정이 코드의 기본 설정이다."""

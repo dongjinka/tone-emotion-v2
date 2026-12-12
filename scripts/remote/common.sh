@@ -16,6 +16,8 @@ WS=/workspace
 INPUTS_DIR=$WS/inputs
 CACHE_REMOTE=$INPUTS_DIR/logmel              # CREMA-D 캐시 세 파일
 MELD_CACHE_REMOTE=$INPUTS_DIR/meld_logmel    # MELD 캐시 세 파일. P1과 P2 본 실행 게이트를 모두 통과한 뒤에만 올린다
+HF_WEIGHTS_REMOTE=$INPUTS_DIR/hf_weights     # E3 사전학습 가중치 (design.md 14.3절, 14.4절). setup.sh가 HF_WEIGHTS_DIR로 주고
+                                             # scripts/fetch_weights.py로 받아 대조한다 (고정 값은 src/pretrained_hf.py)
 BUNDLE_DIR=$INPUTS_DIR/bundles               # git bundle
 REPO_PREFIX=$WS/repo_                        # 커밋마다 새로 clone한다: /workspace/repo_<커밋 앞 12자리>
 RUNS_PILOT_DIR=$WS/runs_pilot                # Pilot의 RUNS_DIR
