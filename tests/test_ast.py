@@ -239,10 +239,9 @@ def test_list_dataset_and_eval_dispatch(world, acfg, tmp_path, fbank):
     it = ds[5]
     assert set(it) == {"x", "n_real", "label", "clip_id"} and it["x"].shape == (1, 128, 512)
 
-    class D:
-        ast = True
-    assert E.data_classes(D()) == (IA.CremaAstDataset, IA.MeldAstDataset)
-    assert E.data_classes(object())[0].__name__ == "CremaLogMelDataset"
+    assert type(E.list_eval_dataset(acfg, ml, cache, IA.fixed_norm(acfg, 1, cache), 1)) is IA.MeldAstDataset
+    test_ds = E.crema_eval_dataset(acfg, world.folds[0], world.manifest, cache, IA.fixed_norm(acfg, 0, cache))
+    assert type(test_ds) is IA.CremaAstDataset and test_ds.clip_ids == world.clips(0, "test")
 
 
 # ---------- SpecAugment ----------
@@ -389,6 +388,37 @@ def test_train_config_checks(cfg, acfg):
     lrs = {g["name"]: g["lr"] for g in opt.param_groups}
     assert lrs == {"backbone": 1.0e-5, "classifier": 1.0e-3, "projector": 1.0e-3}
     assert sum(len(g["params"]) for g in opt.param_groups) == len(list(m.parameters()))
+
+
+def _with(c, path, value):
+    c = copy.deepcopy(c)
+    d = c
+    for k in path[:-1]:
+        d = d.setdefault(k, {})
+    d[path[-1]] = value
+    return c
+
+
+def test_cross_experiment_combinations_refused(cfg, acfg):
+    """E3-L(normalization.level), E3-W(waveform, wavlm_base_plus), E3-T(ast_fbank, ast_audioset)를 섞은 설정은 거부한다."""
+    from src.train import RunError, check_train_config
+    wcfg = load_config(repo_path("configs/e3_w.yaml"))
+    lcfg = load_config(repo_path("configs/e3_l.yaml"))
+    for c in (cfg, acfg, wcfg, lcfg):
+        check_train_config(c)
+    bad = [
+        _with(acfg, ("model", "backbone"), "wavlm_base_plus"),  # wavlm에 AST 입력
+        _with(acfg, ("model", "backbone"), "resnet18"),  # ResNet에 AST 입력
+        _with(cfg, ("model", "backbone"), "ast_audioset"),  # AST 백본에 log-mel 입력
+        _with(wcfg, ("model", "backbone"), "ast_audioset"),  # AST 백본에 파형 입력
+        _with(wcfg, ("input", "kind"), "ast_fbank"),  # wavlm에 AST 입력
+        _with(_with(acfg, ("normalization", "level"), "utterance_mean"), ("normalization", "level_floor_atol"), 1e-6),
+        _with(_with(wcfg, ("normalization", "level"), "utterance_mean"), ("normalization", "level_floor_atol"), 1e-6),
+        _with(acfg, ("input", "kind"), "spectrogram"),
+    ]
+    for c in bad:
+        with pytest.raises(RunError):
+            check_train_config(c)
 
 
 # ---------- 위치 임베딩 ----------

@@ -9,6 +9,8 @@ train과 val Dataset에는 soft label을 넣고 test Dataset에는 넣지 않는
   실제 프레임 값이 (raw - mean) / std (그 fold의 train 통계, float64로 계산)와 같음 (atol 1e-5).
   train과 val은 soft target이 float32 [6], 0 이상, 합 1(오차 1e-6), soft label 파일의 그 clip 행과 같음.
   test는 soft target이 없음.
+  설정의 normalization.level이 utterance_mean(E3-L, src/level_norm.py)이면 raw 대신 clip의 바닥값이 아닌 bin 평균 m을 뺀 값으로
+  위 대조를 하고, 정규화 값을 dB로 되돌린 바닥값이 아닌 bin의 평균이 0인지(오차 LEVEL_ATOL)도 본다.
 
 산출물 (--out, 기본 outputs/stage1/)
   input_check_v2.json    fold와 역할별 clip 수, 실제 프레임 수, 패딩 프레임 수, 패딩 없는 clip 수(n_real = n_frames),
@@ -44,10 +46,12 @@ from src.audio_features import LogMelCache, Moments, load_norm_stats  # noqa: E4
 from src.config import (DEFAULT_CONFIG, cache_dir, json_bytes, load_config, package_versions, repo_path,  # noqa: E402
                         set_cpu_threads, sha256_file, write_or_check)
 from src.dataset import ROLES, CremaLogMelDataset, load_folds, load_manifest  # noqa: E402
+from src.level_norm import center_of, level_settings  # noqa: E402
 from src.soft_labels import SUM_TOL, load_soft_labels  # noqa: E402
 
 OUT_FILE = "input_check_v2.json"
 ATOL = 1e-5        # 실제 프레임 값과 (raw - mean) / std의 허용 오차
+LEVEL_ATOL = 1e-3  # E3-L: 정규화 값을 dB로 되돌린 바닥값이 아닌 bin 평균(0이어야 한다)의 허용 오차 (dB)
 MAX_SHOWN = 20     # 출력할 위반 예의 최대 수
 
 
@@ -66,6 +70,16 @@ def check_soft(it, soft, role):
     elif not np.array_equal(q.numpy(), soft.of(it["clip_id"])):
         bad.append("soft target이 soft label 파일의 행과 다름")
     return bad
+
+
+def check_level(it, raw, st, level):
+    """E3-L 항목의 위반 목록. 정규화 값을 dB로 되돌린 x * std + mean의 바닥값이 아닌 bin 평균이 0인지 (m을 뺐는지)."""
+    keep = raw.astype(np.float64) > level["floor_db"] + level["floor_atol"]
+    if not keep.any():
+        return []
+    db = it["x"][0, :, :it["n_real"]].numpy().astype(np.float64) * st.std + st.mean
+    err = abs(float(db[keep].mean()))
+    return [] if err < LEVEL_ATOL else [f"바닥값이 아닌 bin 평균 {err:.3g} dB (0이어야 한다)"]
 
 
 def check_item(it, raw, st, shape, pad_value):
@@ -118,6 +132,7 @@ def main():
     n_frames = f["n_frames"]
     shape = (1, f["n_mels"], n_frames)
     floor_db = f["log_multiplier"] * math.log10(f["log_floor"])
+    level, center = level_settings(cfg), center_of(cfg)  # E3-L이 아니면 둘 다 None
     print(f"캐시 {cdir}: clip {len(cache):,}개, 데이터 sha256 확인")
     print(f"통계 {stats_path}")
 
@@ -127,6 +142,8 @@ def main():
         st = load_norm_stats(stats_path, fold.fold_id)
         e = {"fold_id": fold.fold_id, "stats_mean": st.mean, "stats_std": st.std, "stats_complete": st.complete,
              "train_clip_list_sha256": st.clip_list_sha256, "log_floor_db_in_sigma": (floor_db - st.mean) / st.std}
+        if level is not None:  # 바닥값 bin은 clip마다 -100 - m이라 위 값은 m = 0일 때의 위치다
+            e["log_floor_db_in_sigma_rule"] = "m = 0인 clip의 바닥값 위치. E3-L에서 바닥값 bin은 clip마다 -100 - m이다"
         n_fold = 0
         for role in ROLES:
             ids = [c for c in manifest.clips_of(fold.speakers(role)) if c in cache] if partial else None
@@ -136,7 +153,10 @@ def main():
             for i in range(len(ds)):
                 it = ds[i]
                 raw = cache.get(it["clip_id"])
-                bad = check_item(it, raw, st, shape, nz["pad_value"]) + check_soft(it, soft, role)
+                ref = raw if center is None else center(raw)
+                bad = check_item(it, ref, st, shape, nz["pad_value"]) + check_soft(it, soft, role)
+                if level is not None and not bad:
+                    bad = check_level(it, raw, st, level)
                 if bad:
                     failures.append(f"fold {fold.fold_id} {role} {it['clip_id']}: {', '.join(bad)}")
                     continue
@@ -169,6 +189,9 @@ def main():
         "checks": f"shape {list(shape)}, float32, 유한, n_real 뒤는 모두 pad_value({nz['pad_value']}), "
                   f"실제 프레임 값이 (raw - mean) / std와 같음 (atol {ATOL}). train과 val의 soft target이 파일의 행과 같고 "
                   f"합이 1 (오차 {SUM_TOL}), test에는 soft target이 없음",
+        **({"level_checks": f"normalization.level {level['level']}: 위 raw는 clip의 바닥값이 아닌 bin 평균 m을 뺀 값이다. "
+                            f"정규화 값을 dB로 되돌린 바닥값이 아닌 bin의 평균이 0 (오차 {LEVEL_ATOL} dB)",
+            "normalization_level": level} if level is not None else {}),  # E3-L만 (v2 파일은 그대로)
         "result": "모든 항목 통과",
         "partial": partial,
         **({"warning": "시험용 캐시나 통계로 확인했다. 캐시에 든 clip만 확인했다"} if partial else {}),

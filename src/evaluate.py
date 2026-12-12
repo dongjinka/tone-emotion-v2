@@ -64,8 +64,8 @@ from torch.utils.data import DataLoader
 
 import src.train as T
 from src.audio_features import CacheMismatchError, LeakageError, LogMelCache, clip_list_sha256, load_norm_stats
-from src.config import DEFAULT_CONFIG, REPO, cache_dir, feature_config_hash, json_bytes, repo_path, set_cpu_threads, \
-    sha256_bytes, sha256_file
+from src.config import DEFAULT_CONFIG, REPO, cache_dir, feature_config_hash, input_kind, json_bytes, repo_path, \
+    set_cpu_threads, sha256_bytes, sha256_file
 from src.dataset import CremaLogMelDataset, ManifestError, load_folds, load_manifest
 from src.eval_stats import (POOLED_METRICS, SPEAKER_STATS, EmptyClusterError, bootstrap_indices, cluster_confusion,
                             cm_metrics, paired, pooled_and_speaker, resample_counts, boot_confusion)
@@ -255,13 +255,21 @@ class EvalData:
             self.manifest = load_manifest(cfg, src.manifest_path, src.verify_meta)
             self.folds = {f.fold_id: f for f in load_folds(cfg, self.manifest, src.folds_dir, src.verify_meta)}
             cdir = Path(src.cache_dir) if src.cache_dir is not None else cache_dir(cfg)
-            self.ast = (cfg.get("input") or {}).get("kind", "logmel") == "ast_fbank"
-            if self.ast:  # E3-T: AST fbank 캐시와 AudioSet 고정 정규화 (src/input_ast.py)
+            kind = input_kind(cfg)
+            if kind == "waveform":  # E3-W: 파형 캐시 (MELD도), 정규화 통계 없음 (fold마다 None)
+                from src.input_waveform import WaveCache
+                cache_cls = WaveCache
+                self.cache = WaveCache(cdir, cfg, self.manifest.sha256, verify_data=True)
+                self.stats_path = self.stats_file_sha256 = None
+                self.stats = {f: None for f in self.folds}
+            elif kind == "ast_fbank":  # E3-T: AST fbank 캐시 (MELD도, 시험용 캐시 거부), AudioSet 고정 정규화
                 from src import input_ast as IA
+                cache_cls = IA.open_eval_cache
                 self.cache = IA.open_eval_cache(cdir, cfg, self.manifest.sha256)
-                self.stats_path, self.stats_file_sha256 = None, None
+                self.stats_path = self.stats_file_sha256 = None
                 self.stats = IA.fold_norms(cfg, self.folds, self.cache)
             else:
+                cache_cls = LogMelCache
                 self.cache = LogMelCache(cdir, cfg, self.manifest.sha256, verify_data=True)
                 self.stats_path = Path(src.stats_path) if src.stats_path is not None \
                     else repo_path(cfg["cache"]["stage1_dir"]) / T.NORM_STATS_FILE
@@ -270,8 +278,7 @@ class EvalData:
             check_meld_length(cfg)
             self.meld = load_meld_list(cfg, src.meld_list, src.meld_meta)
             mdir = Path(src.meld_cache_dir) if src.meld_cache_dir is not None else meld_cache_dir(cfg)
-            self.meld_cache = (IA.open_eval_cache(mdir, cfg, self.meld.sha256) if self.ast
-                               else LogMelCache(mdir, cfg, self.meld.sha256, verify_data=True))
+            self.meld_cache = cache_cls(mdir, cfg, self.meld.sha256, verify_data=True)
         except INPUT_ERRORS as e:
             raise EvalError(f"평가 입력이 규칙과 맞지 않는다. {type(e).__name__}: {e}") from e
         if self.meld_cache.feature_config_sha256 != self.cache.feature_config_sha256:
@@ -279,12 +286,28 @@ class EvalData:
         self.meld_n_truncated = sum(1 for r in self.meld_cache.rows if r.truncated)
 
 
-def data_classes(data):
-    """(CREMA-D Dataset 클래스, MELD 형식 목록 Dataset 클래스). E3-T(AST fbank)면 src/input_ast.py의 것."""
-    if getattr(data, "ast", False):
-        from src.input_ast import CremaAstDataset, MeldAstDataset
-        return CremaAstDataset, MeldAstDataset
-    return CremaLogMelDataset, MeldLogMelDataset
+def crema_eval_dataset(cfg, fold, manifest, cache, stats):
+    """CREMA-D test 역할 Dataset. input.kind에 따라 log-mel, 파형(E3-W, 통계 없음), AST fbank(E3-T)의 것이다."""
+    kind = input_kind(cfg)
+    if kind == "waveform":
+        from src.input_waveform import CremaWaveDataset
+        return CremaWaveDataset(cfg, fold, "test", manifest, cache)
+    if kind == "ast_fbank":
+        from src.input_ast import CremaAstDataset
+        return CremaAstDataset(cfg, fold, "test", manifest, cache, stats)
+    return CremaLogMelDataset(cfg, fold, "test", manifest, cache, stats)
+
+
+def list_eval_dataset(cfg, eval_list, cache, stats, fold_id):
+    """MELD 형식 평가 목록(MELD test, RAVDESS)의 Dataset. input.kind에 따라 고른다 (crema_eval_dataset과 같은 규칙)."""
+    kind = input_kind(cfg)
+    if kind == "waveform":
+        from src.input_waveform import MeldWaveDataset
+        return MeldWaveDataset(cfg, eval_list, cache)
+    if kind == "ast_fbank":
+        from src.input_ast import MeldAstDataset
+        return MeldAstDataset(cfg, eval_list, cache, stats, fold_id)
+    return MeldLogMelDataset(cfg, eval_list, cache, stats, fold_id)
 
 
 def _first_argmax_epoch(val_rows, metric):
@@ -317,21 +340,27 @@ def verify_run(cfg, cfg_sha, data, run_dir, fold_id, seed, model, best, meta):
     need(sha256_file(Path(run_dir) / T.CONFIG_COPY) == cfg_sha, f"{T.CONFIG_COPY} 사본이 --config 파일과 다르다")
     need(best["config"] == cfg, "체크포인트에 든 설정이 --config 파일과 다르다")
     need(best["class_mapping"] == T.class_mapping(cfg), "class_mapping이 설정과 다르다")
-    need(ident["feature_config_sha256"] == feature_config_hash(cfg) == data.cache.feature_config_sha256,
-         "전처리 설정 해시가 다르다")
+    wave = stats is None  # 파형 입력(E3-W): 캐시는 audio 설정 해시로 열었고 정규화 통계가 없다
+    need(ident["feature_config_sha256"] == feature_config_hash(cfg)
+         and (wave or feature_config_hash(cfg) == data.cache.feature_config_sha256), "전처리 설정 해시가 다르다")
     need(ident["manifest_sha256"] == data.manifest.sha256, "manifest sha256이 학습 때와 다르다")
     need(ident["fold_file_sha256"] == fold.sha256, "fold 파일 sha256이 학습 때와 다르다")
     need(ident["train_clip_list_sha256"] == clip_list_sha256(data.manifest.clips_of(fold.train)),
          "train clip 목록 sha256이 이 fold의 train과 다르다")
     need(ident["val_clip_list_sha256"] == clip_list_sha256(data.manifest.clips_of(fold.val)),
          "val clip 목록 sha256이 이 fold의 val과 다르다")
-    need(ident["cache_data_sha256"] == data.cache.data_sha256 == stats.cache_data_sha256, "캐시 데이터 sha256이 다르다")
-    need(stats.fold_id == fold_id and stats.complete, f"정규화 통계가 fold {fold_id} train 전체의 것이 아니다")
-    need(ident["norm_mean"] == stats.mean and ident["norm_std"] == stats.std
-         and ident["norm_stats_clip_list_sha256"] == stats.clip_list_sha256,
-         f"정규화 통계(평균, 표준편차, clip 목록)가 학습 때 쓴 fold {fold_id} train 통계와 다르다")
-    need(stats.feature_config_sha256 == data.cache.feature_config_sha256
-         and stats.manifest_sha256 == data.manifest.sha256, "정규화 통계의 전처리 설정이나 manifest가 다르다")
+    if wave:
+        need(ident["cache_data_sha256"] == data.cache.data_sha256, "캐시 데이터 sha256이 다르다")
+        need(ident["norm_mean"] is None and ident["norm_std"] is None and ident["norm_stats_clip_list_sha256"] is None,
+             "파형 입력인데 학습 기록에 정규화 통계가 있다")
+    else:
+        need(ident["cache_data_sha256"] == data.cache.data_sha256 == stats.cache_data_sha256, "캐시 데이터 sha256이 다르다")
+        need(stats.fold_id == fold_id and stats.complete, f"정규화 통계가 fold {fold_id} train 전체의 것이 아니다")
+        need(ident["norm_mean"] == stats.mean and ident["norm_std"] == stats.std
+             and ident["norm_stats_clip_list_sha256"] == stats.clip_list_sha256,
+             f"정규화 통계(평균, 표준편차, clip 목록)가 학습 때 쓴 fold {fold_id} train 통계와 다르다")
+        need(stats.feature_config_sha256 == data.cache.feature_config_sha256
+             and stats.manifest_sha256 == data.manifest.sha256, "정규화 통계의 전처리 설정이나 manifest가 다르다")
     metric = cfg["training"]["checkpoint_metric"]
     need(best["checkpoint_metric"] == metric == T.SUPPORTED_CHECKPOINT_METRIC,
          f"checkpoint_metric {best['checkpoint_metric']!r}")
@@ -455,9 +484,8 @@ def predict(cfg_path, group_dir, device_name, num_workers=None, sources=None, re
         del best
         fold, stats = data.folds[f], data.stats[f]
         try:
-            crema_cls, meld_cls = data_classes(data)
-            test_ds = crema_cls(cfg, fold, "test", data.manifest, data.cache, stats)
-            meld_ds = meld_cls(cfg, data.meld, data.meld_cache, stats, f)
+            test_ds = crema_eval_dataset(cfg, fold, data.manifest, data.cache, stats)
+            meld_ds = list_eval_dataset(cfg, data.meld, data.meld_cache, stats, f)
         except INPUT_ERRORS as e:
             raise EvalError(f"{r['name']}: Dataset을 만들 수 없다 ({type(e).__name__}: {e})") from e
         logits, ids = infer(net, test_ds, device, bs, nw)
@@ -509,7 +537,8 @@ def predict(cfg_path, group_dir, device_name, num_workers=None, sources=None, re
                  "meld_n_truncated": data.meld_n_truncated},
         "inference": {"dtype": "float32", "autocast": False, "model_input": "x, n_real (Speaker ID 없음)",
                       "prediction": "float32 logits argmax (같은 값이면 앞 클래스)", "probability": "softmax float64",
-                      "normalization": "모델이 학습한 fold의 train 통계", "batch_size": bs, "num_workers": nw,
+                      "normalization": "모델이 학습한 fold의 train 통계" if data.stats_file_sha256 is not None
+                      else "없음 (파형 입력, design.md 14.3절)", "batch_size": bs, "num_workers": nw,
                       "device": T.device_info(device), "determinism": det},
         "eval_environment": {**{k: cur[k] for k in ("commit", "commit_source", "dirty", "packages", "platform")},
                              "rule": COMMIT_RULE, "training_code_commit": train_commits[0],

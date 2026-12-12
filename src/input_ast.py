@@ -415,8 +415,11 @@ class MeldAstDataset(MeldLogMelDataset):
 
 
 # ---------- 학습 코드의 분기 (src/train.py, src/evaluate.py, scripts/eval_ravdess.py) ----------
-def open_eval_cache(cache_dir, cfg, list_sha256):
-    """평가용 캐시 (데이터 sha256 확인). 부분 캐시(--limit)는 평가에 쓰지 않는다."""
+def open_eval_cache(cache_dir, cfg, list_sha256, verify_data=True):
+    """평가용 캐시 (데이터 sha256 확인. verify_data는 LogMelCache와 같은 호출 모양을 위한 인자이고 True만 받는다).
+    부분 캐시(--limit)는 평가에 쓰지 않는다."""
+    if verify_data is not True:
+        raise ValueError("평가용 AST 캐시는 데이터 sha256을 늘 확인한다 (verify_data=True)")
     c = AstFbankCache(cache_dir, cfg, list_sha256, verify_data=True)
     if c.partial:
         raise CacheMismatchError(f"{cache_dir}: 시험용 부분 캐시(selection.partial)는 평가에 쓰지 않는다")

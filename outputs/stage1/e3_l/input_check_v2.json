@@ -1,0 +1,231 @@
+{
+ "note": "fold와 역할별로 Dataset의 모든 항목을 꺼내 확인했다. 실제 프레임은 그 fold의 train 통계로 정규화한 값이다. scripts/check_stage1_inputs.py 산출물. 시각과 경로는 넣지 않는다",
+ "checks": "shape [1, 128, 451], float32, 유한, n_real 뒤는 모두 pad_value(0.0), 실제 프레임 값이 (raw - mean) / std와 같음 (atol 1e-05). train과 val의 soft target이 파일의 행과 같고 합이 1 (오차 1e-06), test에는 soft target이 없음",
+ "level_checks": "normalization.level utterance_mean: 위 raw는 clip의 바닥값이 아닌 bin 평균 m을 뺀 값이다. 정규화 값을 dB로 되돌린 바닥값이 아닌 bin의 평균이 0 (오차 0.001 dB)",
+ "normalization_level": {
+  "level": "utterance_mean",
+  "floor_db": -100.0,
+  "floor_atol": 1e-06
+ },
+ "result": "모든 항목 통과",
+ "partial": false,
+ "cache": {
+  "cache_format": "logmel_real_frames_v2",
+  "data_sha256": "3665471df74e6e1783edc42d6c480506777cc454b1ba48ab3a49703b14f81707",
+  "index_sha256": "d0010b4486f6309901145a936331e3e9d2e4cf3a1efabaec2bce8ad2b1ecaee0",
+  "feature_config_sha256": "9202ec5cb978b20a930a0a567c18dbd2ba9b1ff107d297f4da8e9ff13f474f71",
+  "manifest_sha256": "150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b",
+  "n_clips": 6783,
+  "n_frames_total": 1722342,
+  "selection": {
+   "limit": null,
+   "partial": false,
+   "rule": "manifest 전체, manifest 순"
+  }
+ },
+ "norm_stats_sha256": "71315eb1575fc868ff1654a0ab156b54b8ffd4061c94b5fae74ed7606544aab3",
+ "soft_labels_sha256": "5b3d808163fd4d09b0e6f42e5c9e655795752292cfbd60ee408706d0e69c3a0b",
+ "n_frames": 451,
+ "packages": {
+  "python": "3.12.14",
+  "torch": "2.15.0",
+  "numpy": "2.5.5"
+ },
+ "folds": [
+  {
+   "fold_id": 0,
+   "stats_mean": -0.015884448875632257,
+   "stats_std": 13.931621557203304,
+   "stats_complete": true,
+   "train_clip_list_sha256": "5dfcf76d1575c75722a2f9bea0d0965fd006da611e856e0fde7d8fe35ea953b3",
+   "log_floor_db_in_sigma": -7.176775161497828,
+   "log_floor_db_in_sigma_rule": "m = 0인 clip의 바닥값 위치. E3-L에서 바닥값 bin은 clip마다 -100 - m이다",
+   "train": {
+    "n_clips": 4687,
+    "n_real_frames": 1174428,
+    "n_pad_frames": 939409,
+    "n_clips_no_pad": 5,
+    "norm_mean": 1.6381328453248592e-12,
+    "norm_std": 0.9999999999861938,
+    "norm_min": -6.309274196624756,
+    "norm_max": 4.4817705154418945
+   },
+   "val": {
+    "n_clips": 740,
+    "n_real_frames": 195461,
+    "n_pad_frames": 138279,
+    "n_clips_no_pad": 4,
+    "norm_mean": 0.0003597962989853494,
+    "norm_std": 0.9936466055924531,
+    "norm_min": -6.002678394317627,
+    "norm_max": 4.405928611755371
+   },
+   "test": {
+    "n_clips": 1356,
+    "n_real_frames": 352453,
+    "n_pad_frames": 259103,
+    "n_clips_no_pad": 7,
+    "norm_mean": 0.00018199215984232188,
+    "norm_std": 1.0000481802107641,
+    "norm_min": -5.769779682159424,
+    "norm_max": 4.3959221839904785
+   }
+  },
+  {
+   "fold_id": 1,
+   "stats_mean": -0.01506038981571608,
+   "stats_std": 14.04722480433857,
+   "stats_complete": true,
+   "train_clip_list_sha256": "45c81058c71c1c5c91e22bca670332515887dbe27a42f4257bf4267e65ceac62",
+   "log_floor_db_in_sigma": -7.11777173091893,
+   "log_floor_db_in_sigma_rule": "m = 0인 clip의 바닥값 위치. E3-L에서 바닥값 bin은 clip마다 -100 - m이다",
+   "train": {
+    "n_clips": 4687,
+    "n_real_frames": 1192465,
+    "n_pad_frames": 921372,
+    "n_clips_no_pad": 12,
+    "norm_mean": -4.591194626920378e-13,
+    "norm_std": 0.9999999999970177,
+    "norm_min": -6.257410049438477,
+    "norm_max": 4.359686851501465
+   },
+   "val": {
+    "n_clips": 745,
+    "n_real_frames": 191286,
+    "n_pad_frames": 144709,
+    "n_clips_no_pad": 4,
+    "norm_mean": 3.264961254107283e-05,
+    "norm_std": 0.9657093870852869,
+    "norm_min": -5.721296310424805,
+    "norm_max": 4.393163681030273
+   },
+   "test": {
+    "n_clips": 1351,
+    "n_real_frames": 338591,
+    "n_pad_frames": 270710,
+    "n_clips_no_pad": 0,
+    "norm_mean": 7.702275893157742e-05,
+    "norm_std": 0.9734510034950801,
+    "norm_min": -5.953337669372559,
+    "norm_max": 4.444828510284424
+   }
+  },
+  {
+   "fold_id": 2,
+   "stats_mean": -0.014132499951193808,
+   "stats_std": 13.930080521382129,
+   "stats_complete": true,
+   "train_clip_list_sha256": "0ce219e4b63bd0b222f3e92c2a8e60b25ce2abcb20b88f5e893c54fc74ea20b9",
+   "log_floor_db_in_sigma": -7.177694870218045,
+   "log_floor_db_in_sigma_rule": "m = 0인 clip의 바닥값 위치. E3-L에서 바닥값 bin은 clip마다 -100 - m이다",
+   "train": {
+    "n_clips": 4705,
+    "n_real_frames": 1198917,
+    "n_pad_frames": 923038,
+    "n_clips_no_pad": 12,
+    "norm_mean": -4.746818069222217e-12,
+    "norm_std": 1.0000000000040656,
+    "norm_min": -6.21485710144043,
+    "norm_max": 4.48214054107666
+   },
+   "val": {
+    "n_clips": 671,
+    "n_real_frames": 166798,
+    "n_pad_frames": 135823,
+    "n_clips_no_pad": 0,
+    "norm_mean": 0.00012148297599521699,
+    "norm_std": 0.9761618488663981,
+    "norm_min": -5.864214897155762,
+    "norm_max": 4.430041313171387
+   },
+   "test": {
+    "n_clips": 1407,
+    "n_real_frames": 356627,
+    "n_pad_frames": 277930,
+    "n_clips_no_pad": 4,
+    "norm_mean": -0.0002871144075200199,
+    "norm_std": 1.0080937361820677,
+    "norm_min": -6.310098171234131,
+    "norm_max": 4.406290531158447
+   }
+  },
+  {
+   "fold_id": 3,
+   "stats_mean": -0.014228857729049534,
+   "stats_std": 13.940615431220419,
+   "stats_complete": true,
+   "train_clip_list_sha256": "bab69c86a20be115ff05af65f0e6ab6fcc42786e020928b321dc2bd3a5f5d69a",
+   "log_floor_db_in_sigma": -7.17226378100567,
+   "log_floor_db_in_sigma_rule": "m = 0인 clip의 바닥값 위치. E3-L에서 바닥값 bin은 clip마다 -100 - m이다",
+   "train": {
+    "n_clips": 4703,
+    "n_real_frames": 1197583,
+    "n_pad_frames": 923470,
+    "n_clips_no_pad": 12,
+    "norm_mean": 5.827716730018912e-13,
+    "norm_std": 0.9999999999991243,
+    "norm_min": -6.305322647094727,
+    "norm_max": 4.478760242462158
+   },
+   "val": {
+    "n_clips": 740,
+    "n_real_frames": 184203,
+    "n_pad_frames": 149537,
+    "n_clips_no_pad": 0,
+    "norm_mean": -4.308821289502192e-05,
+    "norm_std": 0.9980725552510581,
+    "norm_min": -5.998924732208252,
+    "norm_max": 4.327645301818848
+   },
+   "test": {
+    "n_clips": 1340,
+    "n_real_frames": 340556,
+    "n_pad_frames": 263784,
+    "n_clips_no_pad": 4,
+    "norm_mean": -0.000182718071394349,
+    "norm_std": 0.9941824085219798,
+    "norm_min": -6.030849933624268,
+    "norm_max": 4.371572971343994
+   }
+  },
+  {
+   "fold_id": 4,
+   "stats_mean": -0.015556357199908784,
+   "stats_std": 13.893435783974418,
+   "stats_complete": true,
+   "train_clip_list_sha256": "57e1da463063d0cb42e991f95975453ea0b98f3e829d12c3e853f94fb6eb9d6d",
+   "log_floor_db_in_sigma": -7.196523969839669,
+   "log_floor_db_in_sigma_rule": "m = 0인 clip의 바닥값 위치. E3-L에서 바닥값 bin은 clip마다 -100 - m이다",
+   "train": {
+    "n_clips": 4717,
+    "n_real_frames": 1198543,
+    "n_pad_frames": 928824,
+    "n_clips_no_pad": 11,
+    "norm_mean": 2.142512114837337e-12,
+    "norm_std": 0.9999999999935759,
+    "norm_min": -6.326638698577881,
+    "norm_max": 4.494064807891846
+   },
+   "val": {
+    "n_clips": 737,
+    "n_real_frames": 189684,
+    "n_pad_frames": 142703,
+    "n_clips_no_pad": 4,
+    "norm_mean": -8.223179983637071e-06,
+    "norm_std": 0.993193241561737,
+    "norm_min": -5.879580020904541,
+    "norm_max": 4.4180145263671875
+   },
+   "test": {
+    "n_clips": 1329,
+    "n_real_frames": 334115,
+    "n_pad_frames": 265264,
+    "n_clips_no_pad": 1,
+    "norm_mean": 0.0002865071653678361,
+    "norm_std": 1.0142628818047554,
+    "norm_min": -6.231146812438965,
+    "norm_max": 4.44182825088501
+   }
+  }
+ ]
+}

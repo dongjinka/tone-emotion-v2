@@ -466,23 +466,31 @@ class NormStats:
     feature_config_sha256: str
     manifest_sha256: str
     cache_data_sha256: str
+    # E3-L (src/level_norm.py). none이면 파일에 쓰지 않고 없으면 none, None으로 읽는다 (v2 통계 파일은 바이트 그대로)
+    normalization_level: str = "none"
+    level_settings_sha256: str = None
 
     def to_dict(self):
-        return asdict(self)
+        d = asdict(self)
+        if self.normalization_level == "none" and self.level_settings_sha256 is None:
+            del d["normalization_level"], d["level_settings_sha256"]
+        return d
 
     @staticmethod
     def from_dict(d):
-        """다른 키(참고용 val, test clip 수 등)는 무시한다."""
-        return NormStats(**{k: d[k] for k in NormStats.__dataclass_fields__})
+        """다른 키(참고용 val, test clip 수 등)는 무시한다. E3-L의 두 키는 없으면 기본값이다."""
+        opt = ("normalization_level", "level_settings_sha256")
+        return NormStats(**{k: d[k] for k in NormStats.__dataclass_fields__ if k not in opt or k in d})
 
 
-def compute_norm_stats(cache, fold, manifest, clip_ids=None):
+def compute_norm_stats(cache, fold, manifest, clip_ids=None, moments_of=None):
     """fold의 train clip 실제 프레임으로 전역 평균과 표준편차를 계산한다.
 
     clip_ids가 None이면 그 fold의 train clip 전체를 쓴다. 들어온 clip 가운데 하나라도 manifest에 없거나
     fold의 train 화자가 아니면 예외를 낸다 (val, test clip은 LeakageError). 패딩 프레임은 캐시에 없으므로 들어가지 않는다.
     실제 오디오에서 나온 -100 dB(로그 바닥값) 프레임은 실제 프레임이므로 들어간다.
     clip별 (개수, 평균, 편차 제곱합)을 clip_id 순으로 float64에서 합친다.
+    moments_of(clip_id)를 주면 clip별 충분통계를 색인 대신 그 함수에서 받는다 (E3-L, src/level_norm.py). None이면 v2 그대로다.
     fold: fold_id, train(화자 집합), role_of(화자). manifest: speaker_of(clip), clips_of(화자 집합), sha256.
     """
     train_all = manifest.clips_of(fold.train)
@@ -505,7 +513,7 @@ def compute_norm_stats(cache, fold, manifest, clip_ids=None):
         raise CacheMismatchError(f"fold {fold.fold_id}: 캐시에 없는 clip {len(missing)}개 (예: {missing[:3]})")
     ids = sorted(ids)
     rows = [cache.row(c) for c in ids]
-    m = merge_all(r.moments for r in rows)
+    m = merge_all(r.moments if moments_of is None else moments_of(r.clip_id) for r in rows)
     std = m.std
     if not (math.isfinite(m.mean) and math.isfinite(std) and std > 0):
         raise ValueError(f"fold {fold.fold_id}: 통계가 비정상이다 (평균 {m.mean}, 표준편차 {std})")

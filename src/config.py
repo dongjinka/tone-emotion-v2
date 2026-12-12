@@ -120,6 +120,11 @@ def feature_config_hash(cfg):
     return sha256_bytes(canonical_json(feature_config(cfg)))
 
 
+def input_kind(cfg):
+    """모델 입력 종류 (input.kind). 키가 없으면 logmel (v2 설정). waveform은 E3-W (docs/design.md 14.3절)."""
+    return (cfg.get("input") or {}).get("kind", "logmel")
+
+
 def package_versions():
     import numpy
     import torch
