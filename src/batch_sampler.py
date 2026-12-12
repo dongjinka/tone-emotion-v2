@@ -635,7 +635,8 @@ class PlanBatchSampler(Sampler):
             raise BatchPlanError(f"batch plan은 train Dataset에만 쓴다: role {getattr(dataset, 'role', None)}")
         if dataset.fold_id != plan.fold_id:
             raise BatchPlanError(f"Dataset의 fold {dataset.fold_id}가 plan의 fold {plan.fold_id}와 다르다")
-        if dataset.stats.manifest_sha256 != plan.manifest_sha256:
+        stats = getattr(dataset, "stats", None)  # 파형 Dataset(E3-W)은 정규화 통계 없이 manifest_sha256을 직접 갖는다
+        if (stats.manifest_sha256 if stats is not None else dataset.manifest_sha256) != plan.manifest_sha256:
             raise BatchPlanError("Dataset과 plan의 manifest sha256이 다르다")
         ids = list(dataset.clip_ids)
         if len(set(ids)) != len(ids) or clip_list_sha256(ids) != plan.train_clip_list_sha256:
