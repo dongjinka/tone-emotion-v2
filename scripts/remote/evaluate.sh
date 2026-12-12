@@ -55,55 +55,10 @@ count_present() {  # count_present 파일 이름들: EVAL_DIR에 있는 개수
   echo "$n"
 }
 
-export_evaluation() {  # export_evaluation zip이름 파일 이름들: EVAL_DIR의 파일을 manifest와 함께 묶는다
-  local zip=$EXPORT_DIR/$1
+export_evaluation() {  # export_evaluation zip이름 파일 이름들: EVAL_DIR의 파일을 manifest와 함께 묶는다 (common.sh)
+  local zip=$1
   shift
-  "${PY[@]}" - "$EVAL_DIR" "$zip" "$RUNS_DIR" "$@" <<'PY'
-import hashlib, json, os, sys, zipfile
-from datetime import datetime, timezone
-from pathlib import Path
-
-MANIFEST = "evaluation_export_manifest.json"
-eval_dir, zip_path, base = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-
-
-def sha256_file(p):
-    h = hashlib.sha256()
-    with open(p, "rb") as fp:
-        for block in iter(lambda: fp.read(1 << 22), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
-entries = []
-for name in sys.argv[4:]:
-    p = eval_dir / name
-    if not p.is_file():
-        sys.exit(f"{p}가 없다. 평가 산출물을 내보내지 않는다")
-    entries.append({"path": p.relative_to(base).as_posix(), "size": p.stat().st_size, "sha256": sha256_file(p)})
-if zip_path.exists():
-    try:
-        with zipfile.ZipFile(zip_path) as zf:
-            old = json.loads(zf.read(MANIFEST).decode("utf-8")).get("files")
-    except (zipfile.BadZipFile, KeyError, ValueError, OSError) as e:
-        sys.exit(f"{zip_path}가 이미 있는데 읽을 수 없다 ({type(e).__name__}). 덮어쓰지 않는다")
-    if old != entries:
-        sys.exit(f"{zip_path}가 이미 있는데 지금 평가 파일과 내용이 다르다. 덮어쓰지 않는다. 사람이 확인한다")
-    print(f"{zip_path}가 이미 있고 지금 평가 파일과 같다")
-    sys.exit(0)
-stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-partial = zip_path.with_name(f".{zip_path.name}.{stamp}.{os.getpid()}.partial")
-manifest = {"format": "tone_emotion_v2_evaluation_export_v1", "created_at": datetime.now(timezone.utc).isoformat(),
-            "files": entries, "note": "scripts/remote/evaluate.sh가 만들었다. 평가 산출물의 사본이다"}
-with zipfile.ZipFile(partial, "x", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
-    for e in entries:
-        zf.write(base / e["path"], e["path"])
-    zf.writestr(MANIFEST, json.dumps(manifest, ensure_ascii=False, indent=1))
-if zip_path.exists():
-    sys.exit(f"{zip_path}가 쓰는 도중 생겼다. 덮어쓰지 않는다 ({partial}를 남겼다)")
-os.rename(partial, zip_path)
-print(f"내보냈다: {zip_path} (파일 {len(entries)}개, {zip_path.stat().st_size:,} bytes, sha256 {sha256_file(zip_path)})")
-PY
+  export_eval_files "$EVAL_DIR" "$zip" "scripts/remote/evaluate.sh가 만들었다. 평가 산출물의 사본이다" "$@"
 }
 
 evaluate_condition() {  # evaluate_condition 조건: 그 조건의 평가 입력 확인, test 예측, 지표, 내보내기, 요약

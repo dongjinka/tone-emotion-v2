@@ -280,6 +280,58 @@ gate_check() {  # gate_check 파이썬명령 조건 [커밋] < 게이트 JSON: �
   $py -c "$GATE_CHECK_PY" "$GATE_FORMAT" "$@"
 }
 
+# 본 실행 게이트 판정 (final_cv.sh 단계 5). 인자: 상태 파일, run_final_cv 종료 코드, 커밋,
+# 시도 기록 파일, 게이트 파일, 형식, 로그 파일, --require-record 값, 조건, 설정 파일, run group, 근거 (rule 문장에 넣는다).
+# 이번 시도의 판정을 시도 기록에 새로 쓰고, 통과일 때만 게이트 파일을 한 번 쓴다 (둘 다 덮어쓰지 않는다)
+FINAL_GATE_PY=$(cat <<'PY'
+import hashlib, json, sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+status_path, code, commit, attempt_path, gate_path, fmt, log_file, required, cond, config, group, basis = sys.argv[1:13]
+code = int(code)
+status = json.loads(Path(status_path).read_text(encoding="utf-8")) if Path(status_path).is_file() else {}
+inv = status.get("invocation") or {}
+check = (status.get("environment") or {}).get("check") or {}
+print(f"상태 파일 {status_path}")
+print("  쌍별 상태: " + ", ".join(f"{k} {v}" for k, v in (status.get("counts") or {}).items() if v))
+print(f"  all_complete {status.get('all_complete')}, 종료 코드 {inv.get('exit_code')}, 한 쌍의 시간 상한 "
+      f"{(status.get('config') or {}).get('pair_timeout_seconds')}초 (설정)")
+print(f"  환경 대조: {'모두 같다' if check.get('ok') else '다르다'}")
+for line in check.get("problems") or []:
+    print(f"    - {line}")
+if inv.get("stop"):
+    s = inv["stop"]
+    print(f"  멈춘 이유: {s.get('reason')} (쌍 {s.get('pair')}) {s.get('detail') or ''}")
+passed = (code == 0 and status.get("all_complete") is True and inv.get("exit_code") == 0
+          and inv.get("dry_run") is False and inv.get("required_records") == [required])
+obj = {"format": fmt, "condition": cond, "config": config, "run_group": group, "passed": passed, "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+       "commit": commit, "run_final_cv_exit_code": code, "all_complete": status.get("all_complete"),
+       "invocation_exit_code": inv.get("exit_code"), "dry_run": inv.get("dry_run"),
+       "required_records": inv.get("required_records"), "counts": status.get("counts"),
+       "environment_values": check.get("values"), "status_file": status_path,
+       "status_sha256": hashlib.sha256(Path(status_path).read_bytes()).hexdigest() if Path(status_path).is_file() else None,
+       "log_file": log_file,
+       "rule": "run_final_cv 종료 코드 0, 상태 파일 all_complete true, 그 실행의 종료 코드 0, dry-run 아님, 그리고 그 "
+               f"실행이 --require-record {required}로 돌았다 ({basis}). 통과일 때만 게이트 파일을 한 번 쓴다"}
+data = json.dumps(obj, ensure_ascii=False, indent=1) + "\n"
+with open(attempt_path, "x", encoding="utf-8") as fp:
+    fp.write(data)
+print(f"이번 시도의 판정 {attempt_path}: {'통과' if passed else '통과 아님'}")
+if not passed:
+    sys.exit(1)
+with open(gate_path, "x", encoding="utf-8") as fp:
+    fp.write(data)
+print(f"게이트 파일 {gate_path}")
+PY
+)
+
+write_final_gate() {  # write_final_gate 인자 12개 (FINAL_GATE_PY와 같은 순서): 판정하고 통과면 게이트 파일을 쓴다. 통과가 아니면 1.
+  # use_uv 뒤에 부른다
+  [ "$#" -eq 12 ] || die "write_final_gate의 인자가 12개가 아니다 ($#개)"
+  uv run --frozen python -c "$FINAL_GATE_PY" "$@"
+}
+
 # ---------- 인스턴스 쪽 ----------
 require_no_meld() {  # 학습 스크립트용: MELD 캐시 폴더가 없고 MELD 캐시 환경변수가 없어야 한다 (학습은 MELD를 읽지 않는다)
   [ ! -e "$MELD_CACHE_REMOTE" ] || die "${MELD_CACHE_REMOTE}가 있다. MELD 캐시는 P1과 P2 본 실행 게이트를 통과한 뒤 평가 전에만 올린다 (design.md 9절). 학습을 시작하지 않는다"
@@ -416,6 +468,63 @@ instance_ready() {  # instance_ready 설정파일...: 인스턴스 쪽 학습과
   require_two_gpus
   check_dir_sha "$CACHE_REMOTE" logmel
   export LOGMEL_CACHE_DIR=$CACHE_REMOTE PYTHONUNBUFFERED=1
+}
+
+# ---------- 평가 산출물 내보내기 (evaluate.sh) ----------
+EVAL_EXPORT_PY=$(cat <<'PY'
+import hashlib, json, os, sys, zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+MANIFEST = "evaluation_export_manifest.json"
+eval_dir, zip_path, base, note = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+
+
+def sha256_file(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as fp:
+        for block in iter(lambda: fp.read(1 << 22), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+entries = []
+for name in sys.argv[5:]:
+    p = eval_dir / name
+    if not p.is_file():
+        sys.exit(f"{p}가 없다. 평가 산출물을 내보내지 않는다")
+    entries.append({"path": p.relative_to(base).as_posix(), "size": p.stat().st_size, "sha256": sha256_file(p)})
+if zip_path.exists():
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            old = json.loads(zf.read(MANIFEST).decode("utf-8")).get("files")
+    except (zipfile.BadZipFile, KeyError, ValueError, OSError) as e:
+        sys.exit(f"{zip_path}가 이미 있는데 읽을 수 없다 ({type(e).__name__}). 덮어쓰지 않는다")
+    if old != entries:
+        sys.exit(f"{zip_path}가 이미 있는데 지금 평가 파일과 내용이 다르다. 덮어쓰지 않는다. 사람이 확인한다")
+    print(f"{zip_path}가 이미 있고 지금 평가 파일과 같다")
+    sys.exit(0)
+stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+partial = zip_path.with_name(f".{zip_path.name}.{stamp}.{os.getpid()}.partial")
+manifest = {"format": "tone_emotion_v2_evaluation_export_v1", "created_at": datetime.now(timezone.utc).isoformat(),
+            "files": entries, "note": note}
+with zipfile.ZipFile(partial, "x", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+    for e in entries:
+        zf.write(base / e["path"], e["path"])
+    zf.writestr(MANIFEST, json.dumps(manifest, ensure_ascii=False, indent=1))
+if zip_path.exists():
+    sys.exit(f"{zip_path}가 쓰는 도중 생겼다. 덮어쓰지 않는다 ({partial}를 남겼다)")
+os.rename(partial, zip_path)
+print(f"내보냈다: {zip_path} (파일 {len(entries)}개, {zip_path.stat().st_size:,} bytes, sha256 {sha256_file(zip_path)})")
+PY
+)
+
+export_eval_files() {  # export_eval_files 폴더 zip이름 설명 파일 이름들: 폴더의 파일을 파일 목록 manifest(RUNS_DIR 기준 경로,
+  # 크기, sha256)와 함께 EXPORT_DIR/zip이름으로 묶는다. 이미 있는 zip은 manifest가 지금 파일과 같을 때만 그대로 두고 다르면
+  # 멈춘다 (덮어쓰지 않는다). use_uv 뒤에 부른다
+  local dir=$1 zip=$EXPORT_DIR/$2 note=$3
+  shift 3
+  uv run --frozen python -c "$EVAL_EXPORT_PY" "$dir" "$zip" "$RUNS_DIR" "$note" "$@"
 }
 
 # ---------- 작업 상태 파일과 프로세스 (launch.sh가 쓰고 status.sh, pull_exports.sh가 읽는다) ----------

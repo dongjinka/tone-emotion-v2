@@ -350,7 +350,10 @@ def test_no_delete_no_overwrite_no_tokens_no_piped_install():
     for name in ("pilot.sh", "final_cv.sh", "evaluate.sh", "setup.sh"):
         src = text(name)
         assert not re.search(r"ZipFile\([^)]*[\"']w[\"']", src)
-    assert text("final_cv.sh").count('open(attempt_path, "x"') == 1 and text("final_cv.sh").count('open(gate_path, "x"') == 1
+    # 게이트 판정 코드는 common.sh의 FINAL_GATE_PY 하나다 (final_cv.sh와 scripts/e3/train_e3.sh가 write_final_gate로 부른다)
+    gate_py = heredoc("common.sh", "passed = ")
+    assert gate_py.count('open(attempt_path, "x"') == 1 and gate_py.count('open(gate_path, "x"') == 1
+    assert "passed = " not in text("final_cv.sh") and text("final_cv.sh").count("write_final_gate ") == 1
     assert "(set -C;" in function_body(text("common.sh"), "start_log")
 
 
@@ -568,15 +571,23 @@ def status_obj(all_complete=True, exit_code=0, dry_run=False, required=("contain
                            "stop": None if exit_code == 0 else {"reason": "x", "pair": None, "detail": None}}}
 
 
-def run_gate_writer(tmp_path, status, code, name):
-    body = heredoc("final_cv.sh", "passed = ")
+V2_GATE_BASIS = "design.md 10절 단계 4: 30회 모두 정상 종료"  # final_cv.sh가 write_final_gate에 주는 근거
+# common.sh로 옮기기 전 final_cv.sh가 쓰던 rule 문장 그대로 (v2 게이트 파일의 내용이 바뀌지 않았다)
+V2_GATE_RULE = ("run_final_cv 종료 코드 0, 상태 파일 all_complete true, 그 실행의 종료 코드 0, dry-run 아님, 그리고 그 "
+                "실행이 --require-record container_image로 돌았다 (design.md 10절 단계 4: 30회 모두 정상 종료). 통과일 때만 "
+                "게이트 파일을 한 번 쓴다")
+
+
+def run_gate_writer(tmp_path, status, code, name, cond="p1", config="configs/v2_p1.yaml", group="final_p1",
+                    basis=V2_GATE_BASIS):
+    body = heredoc("common.sh", "passed = ")
     sp = tmp_path / "final_cv_status.json"
     if status is not None:
         sp.write_text(json.dumps(status), encoding="utf-8")
-    attempt, gate_path = tmp_path / f"attempt_{name}.json", tmp_path / "final_p1_gate.json"
-    r = subprocess.run([sys.executable, "-", str(sp), str(code), "c" * 40, str(attempt), str(gate_path),
-                        GATE_FORMAT, "/w/logs/final_p1.log", "container_image", "p1", "configs/v2_p1.yaml",
-                        "final_p1"], input=body, capture_output=True, text=True)
+    attempt, gate_path = tmp_path / f"attempt_{name}.json", tmp_path / f"{group}_gate.json"
+    r = subprocess.run([sys.executable, "-c", body, str(sp), str(code), "c" * 40, str(attempt), str(gate_path),
+                        GATE_FORMAT, f"/w/logs/{group}.log", "container_image", cond, config, group, basis],
+                       capture_output=True, text=True)
     return r, attempt, gate_path
 
 
@@ -601,6 +612,7 @@ def test_final_cv_gate_writer(tmp_path, case):
     rec = json.loads(attempt.read_text(encoding="utf-8"))
     assert rec["passed"] is (case == "pass") and rec["commit"] == "c" * 40
     assert (rec["condition"], rec["config"], rec["run_group"]) == ("p1", "configs/v2_p1.yaml", "final_p1")
+    assert rec["rule"] == V2_GATE_RULE
     if case != "pass":
         assert r.returncode != 0 and not gate_path.exists()
         return
@@ -614,8 +626,12 @@ def test_final_cv_gate_writer(tmp_path, case):
 
 
 def test_evaluate_export_block(tmp_path):
-    """evaluate.sh의 내보내기는 파일 목록(경로, 크기, sha256) manifest를 함께 쓰고, 이미 있는 zip은 같을 때만 그대로 둔다."""
-    body = heredoc("evaluate.sh", "evaluation_export_manifest.json")
+    """평가 산출물 내보내기(common.sh의 EVAL_EXPORT_PY, evaluate.sh와 scripts/e3/eval_e3.sh가 export_eval_files로 부른다)는
+    파일 목록(경로, 크기, sha256) manifest를 함께 쓰고, 이미 있는 zip은 같을 때만 그대로 둔다."""
+    body = heredoc("common.sh", "evaluation_export_manifest.json")
+    assert "evaluation_export_manifest.json" not in text("evaluate.sh")
+    assert 'export_eval_files "$EVAL_DIR" "$zip" "scripts/remote/evaluate.sh가 만들었다. 평가 산출물의 사본이다" "$@"' \
+        in text("evaluate.sh")
     runs = tmp_path / "runs"
     ev = runs / "final_p1" / "evaluation"
     ev.mkdir(parents=True)
@@ -625,14 +641,14 @@ def test_evaluate_export_block(tmp_path):
     zp.parent.mkdir()
 
     def call():
-        return subprocess.run([sys.executable, "-", str(ev), str(zp), str(runs), "a.csv", "b.json"], input=body,
+        return subprocess.run([sys.executable, "-c", body, str(ev), str(zp), str(runs), "note x", "a.csv", "b.json"],
                               capture_output=True, text=True)
 
     r = call()
     assert r.returncode == 0, r.stderr
     with zipfile.ZipFile(zp) as zf:
         man = json.loads(zf.read("evaluation_export_manifest.json"))
-        assert man["format"] == "tone_emotion_v2_evaluation_export_v1"
+        assert man["format"] == "tone_emotion_v2_evaluation_export_v1" and man["note"] == "note x"
         assert [f["path"] for f in man["files"]] == ["final_p1/evaluation/a.csv", "final_p1/evaluation/b.json"]
         assert man["files"][0]["sha256"] == sha((ev / "a.csv").read_bytes())
     before = zp.read_bytes()

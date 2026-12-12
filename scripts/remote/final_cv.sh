@@ -65,49 +65,8 @@ FINAL_CV_CODE=$STEP_CODE
 STATUS_FILE=$RUNS_DIR/$RUN_GROUP/final_cv_status.json
 ATTEMPT_FILE=$LOG_DIR/${RUN_GROUP}_attempt_$(utc_stamp).json
 GATE_CODE=0
-"${PY[@]}" - "$STATUS_FILE" "$FINAL_CV_CODE" "$COMMIT" "$ATTEMPT_FILE" "$GATE_FILE" "$GATE_FORMAT" "$LOG_FILE" \
-  "$REQUIRED_RECORD" "$COND" "$TRAIN_CONFIG" "$RUN_GROUP" <<'PY' || GATE_CODE=$?
-import hashlib, json, sys
-from datetime import datetime, timezone
-from pathlib import Path
-
-status_path, code, commit, attempt_path, gate_path, fmt, log_file, required, cond, config, group = sys.argv[1:12]
-code = int(code)
-status = json.loads(Path(status_path).read_text(encoding="utf-8")) if Path(status_path).is_file() else {}
-inv = status.get("invocation") or {}
-check = (status.get("environment") or {}).get("check") or {}
-print(f"상태 파일 {status_path}")
-print("  쌍별 상태: " + ", ".join(f"{k} {v}" for k, v in (status.get("counts") or {}).items() if v))
-print(f"  all_complete {status.get('all_complete')}, 종료 코드 {inv.get('exit_code')}, 한 쌍의 시간 상한 "
-      f"{(status.get('config') or {}).get('pair_timeout_seconds')}초 (설정)")
-print(f"  환경 대조: {'모두 같다' if check.get('ok') else '다르다'}")
-for line in check.get("problems") or []:
-    print(f"    - {line}")
-if inv.get("stop"):
-    s = inv["stop"]
-    print(f"  멈춘 이유: {s.get('reason')} (쌍 {s.get('pair')}) {s.get('detail') or ''}")
-passed = (code == 0 and status.get("all_complete") is True and inv.get("exit_code") == 0
-          and inv.get("dry_run") is False and inv.get("required_records") == [required])
-obj = {"format": fmt, "condition": cond, "config": config, "run_group": group, "passed": passed, "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-       "commit": commit, "run_final_cv_exit_code": code, "all_complete": status.get("all_complete"),
-       "invocation_exit_code": inv.get("exit_code"), "dry_run": inv.get("dry_run"),
-       "required_records": inv.get("required_records"), "counts": status.get("counts"),
-       "environment_values": check.get("values"), "status_file": status_path,
-       "status_sha256": hashlib.sha256(Path(status_path).read_bytes()).hexdigest() if Path(status_path).is_file() else None,
-       "log_file": log_file,
-       "rule": "run_final_cv 종료 코드 0, 상태 파일 all_complete true, 그 실행의 종료 코드 0, dry-run 아님, 그리고 그 "
-               "실행이 --require-record container_image로 돌았다 (design.md 10절 단계 4: 30회 모두 정상 종료). 통과일 때만 "
-               "게이트 파일을 한 번 쓴다"}
-data = json.dumps(obj, ensure_ascii=False, indent=1) + "\n"
-with open(attempt_path, "x", encoding="utf-8") as fp:
-    fp.write(data)
-print(f"이번 시도의 판정 {attempt_path}: {'통과' if passed else '통과 아님'}")
-if not passed:
-    sys.exit(1)
-with open(gate_path, "x", encoding="utf-8") as fp:
-    fp.write(data)
-print(f"게이트 파일 {gate_path}")
-PY
+write_final_gate "$STATUS_FILE" "$FINAL_CV_CODE" "$COMMIT" "$ATTEMPT_FILE" "$GATE_FILE" "$GATE_FORMAT" "$LOG_FILE" \
+  "$REQUIRED_RECORD" "$COND" "$TRAIN_CONFIG" "$RUN_GROUP" "design.md 10절 단계 4: 30회 모두 정상 종료" || GATE_CODE=$?
 if [ "$GATE_CODE" -ne 0 ] || [ "$FINAL_CV_CODE" -ne 0 ]; then
   die "$COND 15쌍이 모두 complete로 끝나지 않았다 (run_final_cv 종료 코드 $FINAL_CV_CODE). 게이트 파일을 쓰지 않았다. 평가하지 않는다 (design.md 10절). 위의 멈춘 이유를 확인한다. 쌍 실패나 시간 상한(종료 코드 3)이면 다시 돌리지 않는다"
 fi
