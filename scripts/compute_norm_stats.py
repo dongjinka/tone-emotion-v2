@@ -2,6 +2,8 @@
 
 캐시(scripts/build_logmel_cache.py 산출물)에서 5개 fold 각각의 train clip 실제 프레임만으로 전역 scalar 평균과
 표준편차(ddof=0)를 계산한다. val과 test clip은 통계에 넣지 않는다 (src/audio_features.compute_norm_stats가 강제한다).
+설정에 e1 절이 있으면(configs/e1_p1.yaml) 평가 문장 clip도 넣지 않고 그 규칙을 clip_filter로 남긴다. 출력 위치는 설정의
+cache.stage1_dir다 (E1은 outputs/stage1/e1/).
 캐시를 열 때 전처리 설정 해시, manifest sha256, 데이터와 색인 sha256을 확인하고 clip별 충분통계를 데이터에서 다시 계산해 대조한다.
 
 캐시 위치 기본값은 환경변수 LOGMEL_CACHE_DIR, 없으면 outputs/cache/logmel/이다.
@@ -84,6 +86,7 @@ def main():
         "cache": {k: cache.meta[k] for k in ("cache_format", "feature_config_sha256", "manifest_sha256", "data_sha256",
                                              "index_sha256", "n_clips", "n_frames_total", "selection")},
         "fold_files_sha256": {str(f.fold_id): f.sha256 for f in folds},
+        **({"clip_filter": manifest.clip_filter} if manifest.clip_filter is not None else {}),  # E1만 (v2 파일은 그대로)
         "n_frames": cfg["features"]["n_frames"],
         "packages": package_versions(),
         "folds": entries,

@@ -1,7 +1,8 @@
 # 원격 실행(vast.ai) 공통 값과 함수. 다른 스크립트가 source한다 (직접 실행하지 않는다).
 #
 # 어디서: Mac 쪽 스크립트(push_code.sh, push_inputs.sh, push_meld.sh, fetch_results.sh, status.sh, pull_exports.sh)와 인스턴스
-#   쪽 스크립트(setup.sh, launch.sh, pilot.sh, final_cv.sh, evaluate.sh)가 함께 쓴다. Mac 쪽에서 쓰는 함수와 원격으로 보내는
+#   쪽 스크립트(setup.sh, launch.sh, pilot.sh, final_cv.sh, evaluate.sh, 추가 실험 scripts/e1/remote_e1.sh)가 함께 쓴다. Mac
+#   쪽에서 쓰는 함수와 원격으로 보내는
 #   함수(declare -f)는 macOS의 bash 3.2에서도 돌게 쓴다.
 # 값: 경로, 이미지, 도구 버전, 내려받을 주소, 조건별 설정 파일과 run group은 모두 이 파일에 둔다. 입력 파일의 sha256은
 #   inputs.sha256에 있다 (v1 캐시 그대로. tests/test_remote_scripts.py가 통계 파일, MELD 목록 meta와 맞는지 확인한다).
@@ -27,6 +28,7 @@ PROC_DIR=/proc                               # 돌고 있는 프로세스를 읽
 
 # ---------- 작업 실행과 상태 (launch.sh, status.sh, pull_exports.sh) ----------
 JOBS="pilot final_p1 final_p2 evaluate"      # launch.sh가 tmux에서 돌리는 작업 (스크립트와 인자는 job_command)
+EXTRA_JOBS="e1"                              # 추가 실험 작업 (design.md 13절). 스크립트는 scripts/e1/에 있다 (job_command)
 JOB_SESSION_PREFIX=tone_                     # tmux 세션 이름 tone_<작업>
 JOB_STATE_FORMAT=tone_emotion_remote_job_v1  # 작업 상태 파일 /workspace/logs/job_<작업>_<UTC>.json의 형식
 EXIT_REMOTE_UNKNOWN=75                       # status.sh, pull_exports.sh: ssh가 실패해 원격 상태를 읽지 못했다 (원격 작업과 무관)
@@ -66,6 +68,10 @@ RUN_GROUP_FINAL_PREFIX=final_                # 본 실행의 run group은 final_
 REQUIRED_RECORD=container_image              # run_final_cv.py와 src.evaluate predict의 --require-record
 MELD_ENV_NAME=MELD_LOGMEL_CACHE_DIR          # 설정 evaluation.meld_cache_dir_env. evaluate.sh의 하위 프로세스에만 준다
 PYTEST_TIMEOUT_OPT=faulthandler_timeout=300
+# 추가 실험 E1 (design.md 13.1): 모델 A 15회(5 fold x 3 seed)를 GPU 2개에 한 회씩 함께 돌린다 (scripts/e1/remote_e1.sh)
+E1_CONFIG=configs/e1_p1.yaml                 # 설정을 읽는 모든 Python 단계에 --config로 준다
+E1_RUN_GROUP=e1_p1                           # RUNS_DIR(/workspace/runs) 아래 run group
+E1_GATE=$LOG_DIR/e1_p1_gate.json             # 15회가 모두 complete로 끝났을 때만 한 번 쓰는 게이트 파일 (condition e1)
 
 # ---------- 공통 함수 ----------
 say() { printf '[%s] %s\n' "${SCRIPT_NAME:-remote}" "$*"; }
@@ -233,6 +239,7 @@ job_command() {  # job_command 작업: launch.sh가 tmux 안에서 bash로 돌�
     final_p1) JOB_CMD=(scripts/remote/final_cv.sh p1) ;;
     final_p2) JOB_CMD=(scripts/remote/final_cv.sh p2) ;;
     evaluate) JOB_CMD=(scripts/remote/evaluate.sh) ;;
+    e1) JOB_CMD=(scripts/e1/remote_e1.sh) ;;
     *) return 1 ;;
   esac
 }
@@ -435,7 +442,8 @@ job_field() {  # job_field 상태파일 키: 작업 상태 파일(한 줄에 키
 
 list_job_procs() {  # list_job_procs proc폴더: 학습, 평가, 작업 스크립트 프로세스를 "pid 명령" 줄로. proc 폴더가 없으면 2
   # 찾는 것 (명령의 인자 하나가 이것과 같거나 이것으로 끝난다): src.train, src.evaluate, run_pair.py, run_final_cv.py,
-  # scripts/remote/의 setup.sh, pilot.sh, final_cv.sh, evaluate.sh. ps가 없어도 되게 <proc>/<pid>/cmdline을 읽는다
+  # scripts/remote/의 setup.sh, pilot.sh, final_cv.sh, evaluate.sh, scripts/e1/remote_e1.sh. ps가 없어도 되게
+  # <proc>/<pid>/cmdline을 읽는다
   local proc=$1 f pid a hit
   [ -d "$proc" ] || return 2
   for f in "$proc"/[0-9]*/cmdline; do
@@ -447,7 +455,7 @@ list_job_procs() {  # list_job_procs proc폴더: 학습, 평가, 작업 스크�
     while IFS= read -r -d '' a || [ -n "$a" ]; do
       case "$a" in
         src.train|src.evaluate|*run_pair.py|*run_final_cv.py|*scripts/remote/setup.sh|*scripts/remote/pilot.sh|\
-*scripts/remote/final_cv.sh|*scripts/remote/evaluate.sh) hit=1 ;;
+*scripts/remote/final_cv.sh|*scripts/remote/evaluate.sh|*scripts/e1/remote_e1.sh) hit=1 ;;
       esac
     done 2>/dev/null < "$f"
     if [ "$hit" = 1 ]; then

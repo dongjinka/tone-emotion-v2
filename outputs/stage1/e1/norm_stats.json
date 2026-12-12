@@ -1,0 +1,158 @@
+{
+ "note": "fold train clip 실제 프레임의 전역 scalar 평균과 표준편차(ddof=0). val과 test clip은 넣지 않았다. scripts/compute_norm_stats.py 산출물. 시각과 경로는 넣지 않는다",
+ "partial_cache": false,
+ "rule": "n_values = 실제 프레임 수 x n_mels. 패딩 프레임(n_frames - n_real)은 넣지 않았다. clip별 (개수, 평균, 편차 제곱합)을 clip_id 순으로 float64에서 합쳤다. clip_list_sha256은 정렬한 clip_id를 줄바꿈으로 이어 쓴 UTF-8 바이트(끝 줄바꿈 포함)의 sha256",
+ "cache": {
+  "cache_format": "logmel_real_frames_v2",
+  "feature_config_sha256": "9202ec5cb978b20a930a0a567c18dbd2ba9b1ff107d297f4da8e9ff13f474f71",
+  "manifest_sha256": "150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b",
+  "data_sha256": "3665471df74e6e1783edc42d6c480506777cc454b1ba48ab3a49703b14f81707",
+  "index_sha256": "d0010b4486f6309901145a936331e3e9d2e4cf3a1efabaec2bce8ad2b1ecaee0",
+  "n_clips": 6783,
+  "n_frames_total": 1722342,
+  "selection": {
+   "limit": null,
+   "partial": false,
+   "rule": "manifest 전체, manifest 순"
+  }
+ },
+ "fold_files_sha256": {
+  "0": "2cddc9b957fce431ea182213e9670c601f7d67850c88efb72a92902370d58ae0",
+  "1": "4aa68c8ae3361d03c678e91f2d5b20bc68affa9d72250d782e5176eba80d441e",
+  "2": "c39d12607b94c268b97f302ba83d4eaf5999f41d3243b2a576943db24f3b5ee2",
+  "3": "32da1cd535d89baed969e4bb76c4bae2602c8d3ec597a49788cf19e1a9965c52",
+  "4": "45db04b589368e97f60129a0230b2376e80e41c60e91445d36d8e23279eec524"
+ },
+ "clip_filter": {
+  "rule": "manifest의 sentence_code를 알파벳 순으로 정렬해 sentence_positions(0부터)의 코드를 평가 문장으로 둔다. 평가 문장 clip은 학습, val, batch plan, 정규화 통계에 넣지 않는다 (docs/design.md 13.1)",
+  "sentence_positions": [
+   2,
+   6,
+   10
+  ],
+  "held_out_codes": [
+   "IOM",
+   "IWW",
+   "TSI"
+  ],
+  "sentence_codes_sorted": [
+   "DFA",
+   "IEO",
+   "IOM",
+   "ITH",
+   "ITS",
+   "IWL",
+   "IWW",
+   "MTI",
+   "TAI",
+   "TIE",
+   "TSI",
+   "WSI"
+  ],
+  "n_held_out_clips": 1492,
+  "n_kept_clips": 5291
+ },
+ "n_frames": 451,
+ "packages": {
+  "python": "3.12.14",
+  "torch": "2.15.0",
+  "numpy": "2.5.5"
+ },
+ "folds": [
+  {
+   "fold_id": 0,
+   "mean": -24.829024187901897,
+   "std": 14.666492685745562,
+   "n_clips": 3659,
+   "n_real_frames": 929517,
+   "n_values": 118978176,
+   "n_pad_frames": 720692,
+   "raw_min": -100.0,
+   "raw_max": 42.86109161376953,
+   "clip_list_sha256": "374ac09e51d5de6030237eba279cc3f290bab1e7a8a64e1f9b2d5f44f0f80573",
+   "complete": true,
+   "n_train_clips_in_fold": 3659,
+   "feature_config_sha256": "9202ec5cb978b20a930a0a567c18dbd2ba9b1ff107d297f4da8e9ff13f474f71",
+   "manifest_sha256": "150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b",
+   "cache_data_sha256": "3665471df74e6e1783edc42d6c480506777cc454b1ba48ab3a49703b14f81707",
+   "n_val_clips": 575,
+   "n_test_clips": 1057
+  },
+  {
+   "fold_id": 1,
+   "mean": -24.957401852840224,
+   "std": 14.782398994333427,
+   "n_clips": 3658,
+   "n_real_frames": 943241,
+   "n_values": 120734848,
+   "n_pad_frames": 706517,
+   "raw_min": -100.0,
+   "raw_max": 42.4754638671875,
+   "clip_list_sha256": "e80bb869afe6f1d459eb48741234d7772d4f75f00065ab15b9b905cdeb852774",
+   "complete": true,
+   "n_train_clips_in_fold": 3658,
+   "feature_config_sha256": "9202ec5cb978b20a930a0a567c18dbd2ba9b1ff107d297f4da8e9ff13f474f71",
+   "manifest_sha256": "150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b",
+   "cache_data_sha256": "3665471df74e6e1783edc42d6c480506777cc454b1ba48ab3a49703b14f81707",
+   "n_val_clips": 581,
+   "n_test_clips": 1052
+  },
+  {
+   "fold_id": 2,
+   "mean": -24.986956617263075,
+   "std": 14.680928145374137,
+   "n_clips": 3672,
+   "n_real_frames": 949139,
+   "n_values": 121489792,
+   "n_pad_frames": 706933,
+   "raw_min": -100.0,
+   "raw_max": 42.86109161376953,
+   "clip_list_sha256": "8065dd82bd957fa60c094607c5fbfe332c2493f1f4d35395fa0de72329c49ef6",
+   "complete": true,
+   "n_train_clips_in_fold": 3672,
+   "feature_config_sha256": "9202ec5cb978b20a930a0a567c18dbd2ba9b1ff107d297f4da8e9ff13f474f71",
+   "manifest_sha256": "150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b",
+   "cache_data_sha256": "3665471df74e6e1783edc42d6c480506777cc454b1ba48ab3a49703b14f81707",
+   "n_val_clips": 523,
+   "n_test_clips": 1096
+  },
+  {
+   "fold_id": 3,
+   "mean": -25.21678290105042,
+   "std": 14.674899355657393,
+   "n_clips": 3668,
+   "n_real_frames": 945954,
+   "n_values": 121082112,
+   "n_pad_frames": 708314,
+   "raw_min": -100.0,
+   "raw_max": 42.86109161376953,
+   "clip_list_sha256": "55c7db420f739a40948b1c0548b47ab747eec667b97206c784341e59e0aef8ff",
+   "complete": true,
+   "n_train_clips_in_fold": 3668,
+   "feature_config_sha256": "9202ec5cb978b20a930a0a567c18dbd2ba9b1ff107d297f4da8e9ff13f474f71",
+   "manifest_sha256": "150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b",
+   "cache_data_sha256": "3665471df74e6e1783edc42d6c480506777cc454b1ba48ab3a49703b14f81707",
+   "n_val_clips": 579,
+   "n_test_clips": 1044
+  },
+  {
+   "fold_id": 4,
+   "mean": -24.91235697707595,
+   "std": 14.615874104660476,
+   "n_clips": 3672,
+   "n_real_frames": 945685,
+   "n_values": 121047680,
+   "n_pad_frames": 710387,
+   "raw_min": -100.0,
+   "raw_max": 42.4754638671875,
+   "clip_list_sha256": "6fa28a69ca556f708c1bbb7df467070028e444ffda030fb0e1e13843ee6475ae",
+   "complete": true,
+   "n_train_clips_in_fold": 3672,
+   "feature_config_sha256": "9202ec5cb978b20a930a0a567c18dbd2ba9b1ff107d297f4da8e9ff13f474f71",
+   "manifest_sha256": "150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b",
+   "cache_data_sha256": "3665471df74e6e1783edc42d6c480506777cc454b1ba48ab3a49703b14f81707",
+   "n_val_clips": 577,
+   "n_test_clips": 1042
+  }
+ ]
+}

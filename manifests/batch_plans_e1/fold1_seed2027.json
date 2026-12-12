@@ -1,0 +1,255 @@
+{
+ "note": "speaker-aware batch plan. src/batch_sampler.py가 만든다. 모델 A와 B가 같은 파일을 읽는다. 시각과 경로는 넣지 않는다",
+ "format": "speaker_aware_batch_plan_v2",
+ "layout": "데이터 파일 fold1_seed2027.npy: <i2 [epochs, steps_per_epoch, width]. 값은 manifest 행 번호(0부터, 머리글 제외). batch는 앞에서부터 채우고 남은 칸은 -1",
+ "fold_id": 1,
+ "seed": 2027,
+ "rng": {
+  "generator": "Python random.Random (MT19937). choice와 shuffle만 쓴다",
+  "stream": "batch_plan",
+  "stream_key": "batch_plan/fold_1",
+  "derived_seed": 8839937159021786603
+ },
+ "data": {
+  "dtype": "<i2",
+  "shape": [
+   45,
+   153,
+   24
+  ],
+  "pad_value": -1,
+  "sha256": "708227bf3552a857bdc4746006e8e3f49c4e5dcf4d2492b7a9bfe756fcab51d3"
+ },
+ "manifest_sha256": "150eb5bc5456900c10b213bc622e6c718276de56686ac170cf0d219739be855b",
+ "fold_file_sha256": "4aa68c8ae3361d03c678e91f2d5b20bc68affa9d72250d782e5176eba80d441e",
+ "train_clip_list_sha256": "e80bb869afe6f1d459eb48741234d7772d4f75f00065ab15b9b905cdeb852774",
+ "n_manifest_rows": 6783,
+ "n_train_clips": 3658,
+ "n_train_speakers": 63,
+ "epochs": 45,
+ "steps_per_epoch": 153,
+ "n_batches": 6885,
+ "sampler": {
+  "n_speakers": 6,
+  "n_emotions": 4,
+  "fallback": [
+   [
+    6,
+    3
+   ],
+   [
+    6,
+    2
+   ],
+   [
+    4,
+    3
+   ],
+   [
+    4,
+    2
+   ]
+  ],
+  "configs": [
+   [
+    6,
+    4
+   ],
+   [
+    6,
+    3
+   ],
+   [
+    6,
+    2
+   ],
+   [
+    4,
+    3
+   ],
+   [
+    4,
+    2
+   ]
+  ],
+  "target_batch_size": 24,
+  "width": 24,
+  "min_speakers": 2,
+  "min_emotions": 2,
+  "stop_min_batch_size": 18,
+  "stop_min_fraction": 0.9,
+  "rng_stream": "batch_plan",
+  "num_classes": 6,
+  "speaker_order": "reuse_aware",
+  "speaker_band_width": 4
+ },
+ "rules": [
+  "cell: 그 fold의 train clip만으로 (화자, label_id)별 manifest 행 번호 목록을 만든다",
+  "구성: sampler.configs 순서로, 그 감정의 cell이 모두 있는 train 화자가 구성의 화자 수 이상인 감정 조합이 하나라도 있는 첫 구성을 쓴다. cell은 소진되면 다시 채워지므로 plan 내내 같은 구성이다",
+  "감정 조합: 이번 epoch 클래스 노출 합이 가장 작은 조합 가운데 무작위 (choice, 후보는 itertools.combinations 순)",
+  "화자: 후보 화자(정렬)를 섞은 뒤 (이번 epoch 출현 수 // speaker_band_width, r)로 안정 정렬해 앞에서부터 고른다 (동률은 무작위). 출현 수는 이번 epoch에 그 화자가 들어간 batch 수이고 epoch마다 0으로 되돌린다. r은 감정 조합의 감정 e마다 (그 cell에서 plan 시작부터 뽑은 clip 수 + 1) / cell 크기를 구한 최댓값이며 유리수(Fraction)로 정확히 비교한다. 뽑은 clip 수는 epoch가 바뀌거나 cell을 다시 섞어도 이어진다",
+  "clip: cell마다 섞은 순서를 끝까지 쓰고 소진되었을 때만 다시 섞는다. 이 순서는 epoch를 넘어 plan 전체에 이어진다",
+  "노출: 클래스 노출과 화자 노출은 epoch마다 0으로 되돌린다",
+  "batch 순서: 고른 화자 순, 감정 조합 순으로 뽑은 뒤 섞는다",
+  "길이: steps_per_epoch = ceil(train clip 수 / (n_speakers * n_emotions)), epochs = training.epochs",
+  "난수: random.Random(derive_seed(seed, rng.stream_key)). 호출 순서는 batch마다 choice(감정 조합), shuffle(화자), shuffle(cell을 처음 쓰거나 소진되었을 때), shuffle(batch)",
+  "검사: batch마다 같은 clip 중복이 없고, src.losses.sac_masks로 센 |P|와 |N|이 모든 anchor에서 0보다 크다"
+ ],
+ "stop_criterion": {
+  "min_batch_size": 18,
+  "min_fraction": 0.9,
+  "share_batch_size_ge_min": 1.0,
+  "all_anchors_valid": true,
+  "passed": true
+ },
+ "stats": {
+  "n_batches": 6885,
+  "config_counts": {
+   "6x4": 6885,
+   "6x3": 0,
+   "6x2": 0,
+   "4x3": 0,
+   "4x2": 0
+  },
+  "config_share": {
+   "6x4": 1.0,
+   "6x3": 0.0,
+   "6x2": 0.0,
+   "4x3": 0.0,
+   "4x2": 0.0
+  },
+  "batch_size_counts": {
+   "24": 6885
+  },
+  "mean_batch_size": 24.0,
+  "share_batch_size_ge_stop_min": 1.0,
+  "valid_anchor_fraction_mean": 1.0,
+  "valid_anchor_fraction_min": 1.0,
+  "all_anchors_valid": true,
+  "mean_positive_count": 5.0,
+  "mean_negative_count": 3.0,
+  "samples_per_epoch": 3672.0,
+  "class_exposure_counts": {
+   "anger": 27540,
+   "disgust": 27540,
+   "fear": 27540,
+   "happiness": 27540,
+   "neutral": 27540,
+   "sadness": 27540
+  },
+  "class_exposure_share": {
+   "anger": 0.16666666666666666,
+   "disgust": 0.16666666666666666,
+   "fear": 0.16666666666666666,
+   "happiness": 0.16666666666666666,
+   "neutral": 0.16666666666666666,
+   "sadness": 0.16666666666666666
+  },
+  "natural_class_share": {
+   "anger": 0.15226899945325315,
+   "disgust": 0.08173865500273374,
+   "fear": 0.07572443958447239,
+   "happiness": 0.05221432476763259,
+   "neutral": 0.576271186440678,
+   "sadness": 0.06178239475123018
+  },
+  "coverage_by_epoch": [
+   0.5688901038819026,
+   0.5565882996172772,
+   0.549207217058502,
+   0.5524876981957354,
+   0.5483870967741935,
+   0.5538545653362493,
+   0.5489338436303991,
+   0.5513942044833242,
+   0.5511208310552215,
+   0.549207217058502,
+   0.5475669764898852,
+   0.5497539639147075,
+   0.5489338436303991,
+   0.5481137233460908,
+   0.5470202296336796,
+   0.5470202296336796,
+   0.5470202296336796,
+   0.547840349917988,
+   0.5500273373428103,
+   0.5453799890650629,
+   0.5472936030617824,
+   0.5489338436303991,
+   0.5519409513395298,
+   0.5549480590486605,
+   0.5462001093493712,
+   0.5494805904866047,
+   0.5489338436303991,
+   0.550300710770913,
+   0.544013121924549,
+   0.5511208310552215,
+   0.5462001093493712,
+   0.5451066156369601,
+   0.5497539639147075,
+   0.5497539639147075,
+   0.5489338436303991,
+   0.5481137233460908,
+   0.5483870967741935,
+   0.5486604702022964,
+   0.5470202296336796,
+   0.5470202296336796,
+   0.5505740841990159,
+   0.547840349917988,
+   0.5511208310552215,
+   0.5505740841990159,
+   0.5470202296336796
+  ],
+  "coverage_mean": 0.5495109653119495,
+  "coverage_min": 0.544013121924549,
+  "coverage_max": 0.5688901038819026,
+  "n_never_drawn": 54,
+  "never_drawn_share": 0.014762165117550574,
+  "never_drawn_by_class": {
+   "anger": 7,
+   "disgust": 3,
+   "fear": 0,
+   "happiness": 0,
+   "neutral": 44,
+   "sadness": 0
+  },
+  "draws_per_clip": {
+   "min": 0,
+   "median": 18.0,
+   "max": 469
+  },
+  "n_train_speakers": 63,
+  "n_train_speakers_never_drawn": 1,
+  "speaker_draw_share_min": 0.0,
+  "speaker_draw_share_max": 0.017429193899782137
+ },
+ "clip_filter": {
+  "rule": "manifest의 sentence_code를 알파벳 순으로 정렬해 sentence_positions(0부터)의 코드를 평가 문장으로 둔다. 평가 문장 clip은 학습, val, batch plan, 정규화 통계에 넣지 않는다 (docs/design.md 13.1)",
+  "sentence_positions": [
+   2,
+   6,
+   10
+  ],
+  "held_out_codes": [
+   "IOM",
+   "IWW",
+   "TSI"
+  ],
+  "sentence_codes_sorted": [
+   "DFA",
+   "IEO",
+   "IOM",
+   "ITH",
+   "ITS",
+   "IWL",
+   "IWW",
+   "MTI",
+   "TAI",
+   "TIE",
+   "TSI",
+   "WSI"
+  ],
+  "n_held_out_clips": 1492,
+  "n_kept_clips": 5291
+ }
+}

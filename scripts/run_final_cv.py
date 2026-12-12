@@ -82,10 +82,23 @@ complete가 아닌 쌍의 판정 근거는 상태 파일의 reasons에 남는다
   3    실패한 쌍이 있어 멈췄다 (이번 실행에서 생겼거나 이미 기록이 있다). 상태 파일의 stop에 쌍과 이유가 있다
   130  Ctrl-C
 
+모델 A만과 조각 (추가 실험 E1, docs/design.md 13.1). 기본(--models AB, 조각 없음)의 동작은 위와 같다.
+  --models A    한 단위가 (fold, seed)의 모델 A 실행 하나다. run_pair.py --models A로 학습하고 --devices의 장치 하나에서 돈다.
+                판정은 위와 같되 B가 없고 src.train.check_pair(짝 대조)를 하지 않는다. 설정에 e1.models가 있으면 그 밖의
+                모델은 받지 않는다. 내보내기 zip, 실패 기록, 상태 파일의 이름과 형식은 같다.
+  --shard K/N   계획(seed마다 fold)의 K번째부터 N개 간격의 단위만 돈다 (K는 1부터). 두 GPU에 단위를 하나씩 나눠 두 프로세스를
+                함께 돌릴 때 쓴다 (scripts/e1/remote_e1.sh). 상태 파일은 final_cv_status_shard<K>of<N>.json이다. 환경 대조와
+                계획 밖 폴더 검사는 전체 계획으로 하고, 다른 조각의 단위에 실패 기록이 생기면 다음 단위를 시작하지 않고 종료
+                코드 3으로 멈춘다. 조각과 --import-from은 함께 쓰지 않는다. 모든 조각이 끝난 뒤 조각 없이 한 번 더 돌리면 전체
+                단위를 판정해 final_cv_status.json을 쓴다 (모두 complete면 아무것도 돌리지 않고 종료 코드 0).
+
 사용법 (저장소 루트에서)
   python scripts/run_final_cv.py --run-group final_p1 --config configs/v2_p1.yaml --dry-run
   python scripts/run_final_cv.py --run-group final_p1 --config configs/v2_p1.yaml --export-dir /workspace/export/final_p1 \\
       --record container_image=<이미지 참조> --require-record container_image   (scripts/remote/final_cv.sh p1)
+  python scripts/run_final_cv.py --run-group e1_p1 --config configs/e1_p1.yaml --models A --devices cuda:0 --shard 1/2 \
+      --export-dir /workspace/export --record container_image=<이미지 참조> --require-record container_image
+      (scripts/e1/remote_e1.sh. 두 번째 조각은 --devices cuda:1 --shard 2/2)
 """
 import argparse
 import csv
@@ -119,6 +132,7 @@ from src.config import DEFAULT_CONFIG, cache_dir, json_bytes, sha256_bytes, sha2
 
 MODELS = RP.MODELS
 STATUS_FILE = "final_cv_status.json"
+SHARD_STATUS_FILE = "final_cv_status_shard{}of{}.json"  # --shard K/N의 상태 파일
 FAILURE_DIR = "final_cv_failures"
 IMPORT_LEDGER_DIR = "final_cv_imports"
 EXPORT_MANIFEST = "final_cv_export_manifest.json"
@@ -150,8 +164,12 @@ def build_parser():
     ap = argparse.ArgumentParser(prog="python scripts/run_final_cv.py",
                                  description="본 실행: 한 조건의 fold x seed 쌍을 순서대로 run_pair.py로 돌리고 확인한다")
     ap.add_argument("--run-group", required=True, help="실행 폴더 <runs dir>/<run group>/fold{f}_seed{s}_{A 또는 B}/")
-    ap.add_argument("--devices", nargs=2, default=["cuda:0", "cuda:1"], metavar=("DEV_A", "DEV_B"),
-                    help="A와 B의 장치 (기본 cuda:0 cuda:1). 서로 달라야 한다 (A와 B를 함께 돌린다)")
+    ap.add_argument("--devices", nargs="+", default=["cuda:0", "cuda:1"], metavar="DEV",
+                    help="A와 B의 장치 (기본 cuda:0 cuda:1). 서로 달라야 한다 (A와 B를 함께 돌린다). --models A면 장치 하나")
+    ap.add_argument("--models", choices=tuple(RP.MODEL_SETS), default="AB",
+                    help="돌릴 모델 (기본 AB: A와 B 쌍. A: 모델 A만, 추가 실험 E1)")
+    ap.add_argument("--shard", default=None, metavar="K/N",
+                    help="계획의 K번째(1부터)부터 N개 간격의 단위만 돈다 (두 GPU에 나눠 돌릴 때). 상태 파일 이름이 다르다")
     ap.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     ap.add_argument("--runs-dir", type=Path, default=None, help="실행 기록 위치 (기본: 환경변수 runs.dir_env, runs.dir)")
     ap.add_argument("--record", action="append", default=[], metavar="KEY=VALUE",
@@ -230,8 +248,26 @@ def build_plan(cfg):
     return [(f, s) for s in cfg["training"]["seeds"] for f in range(cfg["data"]["n_folds"])]
 
 
-def check_devices(devices, dry_run):
-    if devices[0] == devices[1]:
+def parse_shard(text):
+    """--shard K/N -> (K, N). 주지 않으면 (1, 1). 1 <= K <= N이 아니면 StartError."""
+    if text is None:
+        return 1, 1
+    m = re.fullmatch(r"(\d+)/(\d+)", text)
+    if not m or not 1 <= int(m.group(1)) <= int(m.group(2)):
+        raise StartError(f"--shard는 K/N (1 <= K <= N)이다: {text}")
+    return int(m.group(1)), int(m.group(2))
+
+
+def shard_plan(plan, shard):
+    """계획에서 조각 (K, N)의 단위 (K번째부터 N개 간격)."""
+    k, n = shard
+    return plan[k - 1::n]
+
+
+def check_devices(devices, dry_run, models=MODELS):
+    if len(devices) != len(models):
+        raise StartError(f"--devices는 모델 {''.join(models)}마다 하나씩 {len(models)}개다 (받은 값 {devices})")
+    if len(models) == 2 and devices[0] == devices[1]:
         raise StartError(f"--devices {devices[0]} {devices[1]}: A와 B는 서로 다른 장치에서 함께 돈다 (GPU 2개. 같은 장치면 "
                          "run_pair.py가 순서대로 돌려 한쪽만 끝난 쌍이 생길 수 있어 받지 않는다)")
     for d in devices:
@@ -386,11 +422,11 @@ def _pair_results(group_dir, fold, seed):
     return sorted(d.glob(f"*/{RP.RESULT_FILE}")) if d.is_dir() else []
 
 
-def failure_sources(group_dir, fold, seed, runs):
+def failure_sources(group_dir, fold, seed, runs, models=MODELS):
     """(실패 기록 목록, 읽을 수 없는 기록 목록)."""
     group_dir = Path(group_dir)
     fails, unreadable = [], []
-    for m in MODELS:
+    for m in models:
         f = runs[m]["failure"]
         if f is not None:
             fails.append({"kind": "failure_json", "source": f"{T.run_name(fold, seed, m)}/{T.FAILURE}",
@@ -407,8 +443,8 @@ def failure_sources(group_dir, fold, seed, runs):
             unreadable.append(f"{rel}를 읽을 수 없다")
         elif obj.get("mode") in ("train", "resume") and obj.get("exit_code") in (RP.EXIT_PAIR_MISMATCH,
                                                                                RP.EXIT_PROCESS_FAILED):
-            fails.append({"kind": "pair_result", "source": rel, "detail": _pair_result_text(obj)})
-    for m in MODELS:
+            fails.append({"kind": "pair_result", "source": rel, "detail": _pair_result_text(obj, models)})
+    for m in models:
         v = runs[m]["verify"]
         if v["state"] == "fail":
             fails.append({"kind": "verify", "source": f"{T.run_name(fold, seed, m)}/{VC.VERIFY_DIR}/{v['file']}",
@@ -416,9 +452,9 @@ def failure_sources(group_dir, fold, seed, runs):
     return fails, unreadable
 
 
-def _pair_result_text(obj):
+def _pair_result_text(obj, models=MODELS):
     t = obj.get("timeout") or {}
-    codes = {m: (obj.get("processes") or {}).get(m, {}).get("returncode") for m in MODELS}
+    codes = {m: (obj.get("processes") or {}).get(m, {}).get("returncode") for m in models}
     text = f"run_pair.py 종료 코드 {obj.get('exit_code')} (모드 {obj.get('mode')}, 학습 프로세스 종료 코드 {codes}"
     if t.get("timed_out"):
         sec = t.get("seconds")
@@ -429,14 +465,14 @@ def _pair_result_text(obj):
     return text + ")"
 
 
-def judge_pair(group_dir, fold, seed, epochs, cfg_bytes):
-    """쌍 하나의 판정 (모듈 설명의 상태). 파일을 고치지 않는다."""
-    dirs = {m: run_dir_of(group_dir, fold, seed, m) for m in MODELS}
-    read = {m: read_run(dirs[m], epochs, cfg_bytes) for m in MODELS}
-    runs = {m: read[m][0] for m in MODELS}
+def judge_pair(group_dir, fold, seed, epochs, cfg_bytes, models=MODELS):
+    """쌍 하나의 판정 (모듈 설명의 상태). 파일을 고치지 않는다. models가 A 하나면 짝 대조(check_pair)를 하지 않는다."""
+    dirs = {m: run_dir_of(group_dir, fold, seed, m) for m in models}
+    read = {m: read_run(dirs[m], epochs, cfg_bytes) for m in models}
+    runs = {m: read[m][0] for m in models}
     out = {"fold_id": fold, "seed": seed, "state": None, "reasons": [], "failures": [], "verify_needed": [],
            "runs": runs}
-    fails, unreadable = failure_sources(group_dir, fold, seed, runs)
+    fails, unreadable = failure_sources(group_dir, fold, seed, runs, models)
     if fails:
         out.update(state=FAILED, failures=fails, reasons=[f["detail"] for f in fails])
         return out
@@ -447,8 +483,10 @@ def judge_pair(group_dir, fold, seed, epochs, cfg_bytes):
         out["state"] = NOT_STARTED
         return out
     if all(not r["training_problems"] for r in runs.values()):
+        mism = []
         try:
-            mism = T.check_pair(dirs["A"], dirs["B"])
+            if len(models) == 2:
+                mism = T.check_pair(dirs["A"], dirs["B"])
         except Exception as e:  # noqa: BLE001  기록을 읽지 못했다
             mism = [f"check_pair를 돌리지 못했다 ({type(e).__name__}: {e})"]
         if mism:
@@ -456,7 +494,7 @@ def judge_pair(group_dir, fold, seed, epochs, cfg_bytes):
                  "detail": f"두 실행이 끝까지 갔는데 대조에서 어긋난 항목이 {len(mism)}개다: {mism[:5]}"}
             out.update(state=FAILED, failures=[f], reasons=[f["detail"]])
             return out
-        need = [m for m in MODELS if runs[m]["verify"]["state"] != "pass"]
+        need = [m for m in models if runs[m]["verify"]["state"] != "pass"]
         if not need:
             out["state"] = COMPLETE
         elif all(runs[m]["last_pt"] for m in need):
@@ -467,14 +505,14 @@ def judge_pair(group_dir, fold, seed, epochs, cfg_bytes):
                                                for m in need if not runs[m]["last_pt"]])
         return out
     blocked = []
-    for m in MODELS:
+    for m in models:
         try:
             T.check_out_dir(dirs[m], True, False)
         except T.RunError as e:
             blocked.append(f"모델 {m}: {e}")
     if not blocked:
         out.update(state=INTERRUPTED, reasons=[
-            f"모델 {m}: train_log epoch {runs[m]['logged_epochs']}, 마지막 세션 {runs[m]['end_status']}" for m in MODELS])
+            f"모델 {m}: train_log epoch {runs[m]['logged_epochs']}, 마지막 세션 {runs[m]['end_status']}" for m in models])
     else:
         out.update(state=BLOCKED, reasons=blocked + [
             "이 쌍은 이어 갈 수 없다. 이 스크립트는 폴더를 지우거나 옮기지 않는다. 사람이 원인을 확인한 뒤 정한다"])
@@ -506,7 +544,7 @@ def _many(name, groups, problems, limit=4):
         problems.append(f"{name}가 하나가 아니다: " + " / ".join(parts))
 
 
-def environment_check(metas, current, plan, required_records=()):
+def environment_check(metas, current, plan, required_records=(), models=MODELS):
     """metas: {폴더 이름: run_meta 또는 None}, current: current_environment 결과(main이 이번 --record를 records로 더한다.
     평가 관문은 None). required_records: 모든 세션(과 current의 records)에 비지 않은 값으로 있어야 하는 external 키.
     {"ok", "problems", "values"}."""
@@ -514,7 +552,7 @@ def environment_check(metas, current, plan, required_records=()):
     per_fold = {}
     devs, rec_keys = [], tuple(dict.fromkeys(tuple(COMPARED_RECORDS) + tuple(required_records)))
     recs = {k: [] for k in rec_keys}
-    planned = {T.run_name(f, s, m) for f, s in plan for m in MODELS}
+    planned = {T.run_name(f, s, m) for f, s in plan for m in models}
     for name, meta in sorted(metas.items()):
         if name not in planned:
             problems.append(f"계획(설정의 fold와 seed) 밖의 실행 폴더가 있다: {name}")
@@ -863,11 +901,11 @@ def export_name(group, fold, seed, state):
     return f"final_cv_{group}_fold{fold}_seed{seed}_{state}.zip"
 
 
-def pair_export_files(group_dir, fold, seed, state):
+def pair_export_files(group_dir, fold, seed, state, models=MODELS):
     """(넣을 파일, 뺀 파일과 이유)."""
     group_dir = Path(group_dir)
     files, excluded = [], []
-    roots = [run_dir_of(group_dir, fold, seed, m) for m in MODELS]
+    roots = [run_dir_of(group_dir, fold, seed, m) for m in models]
     roots.append(group_dir / RP.LOG_DIR / f"fold{fold}_seed{seed}")
     cands = [p for r in roots if r.is_dir() for p in sorted(r.rglob("*")) if p.is_file()]
     fdir = group_dir / FAILURE_DIR
@@ -923,7 +961,7 @@ def existing_export_ok(zip_path, group, fold, seed, state):
     return True
 
 
-def export_pending(group_dir, group, export_dir, judgments, environment=None):
+def export_pending(group_dir, group, export_dir, judgments, environment=None, models=MODELS):
     """complete나 failed인데 export_dir에 아직 zip이 없는 쌍을 내보낸다. [만든 zip 요약]. environment는 manifest에 함께
     적는 지금 환경과 환경 대조 결과다."""
     if export_dir is None:
@@ -938,7 +976,7 @@ def export_pending(group_dir, group, export_dir, judgments, environment=None):
         if zp.exists() and existing_export_ok(zp, group, fold, seed, j["state"]):
             continue
         free = shutil.disk_usage(export_dir).free
-        files, excluded = pair_export_files(group_dir, fold, seed, j["state"])
+        files, excluded = pair_export_files(group_dir, fold, seed, j["state"], models)
         need = sum(p.stat().st_size for p in files)
         if need + MIN_FREE_BYTES // 4 > free:
             raise StartError(f"{export_dir}의 여유 공간 {free:,} bytes가 내보낼 {need:,} bytes에 비해 부족하다")
@@ -961,7 +999,7 @@ def _slim(j):
     keep = ("has_records", "failure", "last_pt", "best_pt", "end_status", "end_last_epoch", "logged_epochs",
             "n_sessions", "meta_error", "training_problems", "verify")
     return {**{k: j[k] for k in ("fold_id", "seed", "state", "reasons", "failures", "verify_needed")},
-            "runs": {m: {k: j["runs"][m].get(k) for k in keep} for m in MODELS}}
+            "runs": {m: {k: r.get(k) for k in keep} for m, r in j["runs"].items()}}
 
 
 # ---------- 하위 프로세스 ----------
@@ -1023,6 +1061,8 @@ def pair_argv(args, runs_dir, fold, seed, resume, timeout):
     out = ["--fold", str(fold), "--seed", str(seed), "--run-group", args.run_group, "--devices", *args.devices,
            "--runs-dir", str(runs_dir), "--config", str(Path(args.config).resolve()),
            "--timeout-seconds", repr(timeout)]
+    if getattr(args, "models", "AB") != "AB":
+        out += ["--models", args.models]
     if resume:
         out.append("--resume")
     for r in args.record:
@@ -1052,7 +1092,7 @@ def counts(judgments):
     return out
 
 
-def timing(group_dir, plan, judgments):
+def timing(group_dir, plan, judgments, models=MODELS):
     """끝난 쌍의 run_pair 시간(pair_result.json의 프로세스 시간 가운데 긴 쪽)으로 남은 시간을 어림한다."""
     secs = []
     for (f, s) in plan:
@@ -1061,7 +1101,7 @@ def timing(group_dir, plan, judgments):
         for p in _pair_results(group_dir, f, s):
             obj = _read_json(p) or {}
             if obj.get("exit_code") == 0 and obj.get("mode") in ("train", "resume"):
-                t = [(obj.get("processes") or {}).get(m, {}).get("seconds") for m in MODELS]
+                t = [(obj.get("processes") or {}).get(m, {}).get("seconds") for m in models]
                 if all(isinstance(x, (int, float)) for x in t):
                     secs.append(max(t))
     left = sum(1 for j in judgments.values() if j["state"] in (NOT_STARTED, INTERRUPTED))
@@ -1085,9 +1125,11 @@ def show_plan(plan, judgments, timeout):
 
 
 class Status:
-    def __init__(self, args, argv, cfg_path, cfg_bytes, cfg, timeout, runs_dir, group_dir, plan, current):
-        self.path = Path(group_dir) / STATUS_FILE
+    def __init__(self, args, argv, cfg_path, cfg_bytes, cfg, timeout, runs_dir, group_dir, plan, current,
+                 models=MODELS, shard=(1, 1)):
+        self.path = Path(group_dir) / (STATUS_FILE if shard == (1, 1) else SHARD_STATUS_FILE.format(*shard))
         self.dry_run = args.dry_run
+        self.models = models
         self.obj = {
             "format": "tone_emotion_final_cv_status_v1",
             "note": "scripts/run_final_cv.py가 실행마다 기록에서 다시 만든다. val과 test 지표 값은 넣지 않는다",
@@ -1104,6 +1146,10 @@ class Status:
                            "import": None, "actions": [], "exports": [], "ended_at": None, "exit_code": None,
                            "stop": None},
         }
+        if models != MODELS:  # 기본(A와 B, 조각 없음)의 상태 파일 형식은 그대로 둔다
+            self.obj["invocation"]["models"] = list(models)
+        if shard != (1, 1):
+            self.obj["invocation"]["shard"] = {"k": shard[0], "n": shard[1]}
 
     def environment(self):
         return {"current": self.obj["environment"]["current"], "check": self.obj["environment"]["check"]}
@@ -1114,7 +1160,7 @@ class Status:
         self.obj["pairs"] = [_slim(judgments[p]) for p in plan]
         self.obj["counts"] = counts(judgments)
         self.obj["all_complete"] = all(judgments[p]["state"] == COMPLETE for p in plan)
-        self.obj["timing"] = timing(group_dir, plan, judgments)
+        self.obj["timing"] = timing(group_dir, plan, judgments, self.models)
         self.write()
 
     def write(self):
@@ -1142,8 +1188,22 @@ class Status:
 
 
 # ---------- 실행 ----------
-def judge_all(group_dir, plan, epochs, cfg_bytes):
-    return {p: judge_pair(group_dir, p[0], p[1], epochs, cfg_bytes) for p in plan}
+def judge_all(group_dir, plan, epochs, cfg_bytes, models=MODELS):
+    return {p: judge_pair(group_dir, p[0], p[1], epochs, cfg_bytes, models) for p in plan}
+
+
+def foreign_failures(group_dir, units, models=MODELS):
+    """다른 조각(--shard)이 맡은 단위의 실패 기록 (failure.json, 실패 기록, pair_result.json 종료 코드 1이나 3). [설명]."""
+    out = []
+    for f, s in units:
+        runs = {}
+        for m in models:
+            p = run_dir_of(group_dir, f, s, m) / T.FAILURE
+            fail = (_read_json(p) or {"where": "읽을 수 없는 failure.json"}) if p.exists() else None
+            runs[m] = {"failure": fail, "verify": {"state": "missing"}}
+        fails, _ = failure_sources(group_dir, f, s, runs, models)
+        out += [f"fold {f} seed {s}: {x['detail']}" for x in fails]
+    return out
 
 
 def first_stop(plan, judgments, env_check):
@@ -1204,11 +1264,11 @@ def run_one_pair(ctx, fold, seed, j, run_command):
             write_failure(group_dir, args.run_group, fold, seed, "run_pair", reason,
                           {"exit_code": code, "pair_result": str(new[-1]) if new else None})
             return EXIT_PAIR_FAILED, reason, None
-        j = judge_pair(group_dir, fold, seed, ctx["epochs"], ctx["cfg_bytes"])
+        j = judge_pair(group_dir, fold, seed, ctx["epochs"], ctx["cfg_bytes"], ctx["models"])
     if j["state"] == NEEDS_VERIFY:
         for m in j["verify_needed"]:
             d = run_dir_of(group_dir, fold, seed, m)
-            argv = verify_argv(args, d, args.devices[MODELS.index(m)])
+            argv = verify_argv(args, d, args.devices[ctx["models"].index(m)])
             act = {"fold_id": fold, "seed": seed, "action": f"verify_{m}", "argv": argv, "started_at": _now()}
             acts.append(act)
             say(f"---- fold {fold} seed {seed}: verify_checkpoint.py {m} ----")
@@ -1227,12 +1287,13 @@ def run_one_pair(ctx, fold, seed, j, run_command):
                 reason = f"모델 {m}의 best 체크포인트 확인(verify_checkpoint.py)이 종료 코드 {code}로 끝났다"
                 write_failure(group_dir, args.run_group, fold, seed, "verify", reason, {"model": m, "exit_code": code})
                 return EXIT_PAIR_FAILED, reason, None
-        j = judge_pair(group_dir, fold, seed, ctx["epochs"], ctx["cfg_bytes"])
+        j = judge_pair(group_dir, fold, seed, ctx["epochs"], ctx["cfg_bytes"], ctx["models"])
     if j["state"] != COMPLETE:
         reason = f"학습과 확인 뒤에도 complete가 아니다 (상태 {j['state']})"
         write_failure(group_dir, args.run_group, fold, seed, "not_complete", reason, {"reasons": j["reasons"]})
         return EXIT_PAIR_FAILED, reason, "; ".join(j["reasons"][:4])
-    env = environment_check(group_run_metas(group_dir), ctx["current"], ctx["plan"], ctx["required_records"])
+    env = environment_check(group_run_metas(group_dir), ctx["current"], ctx["plan_all"], ctx["required_records"],
+                            ctx["models"])
     st.obj["environment"]["check"] = env
     if not env["ok"]:
         reason = "쌍을 돌린 뒤 환경 대조가 어긋났다"
@@ -1257,32 +1318,45 @@ def main(argv=None, *, run_command=None, probe_environment=None):
         records = T.parse_records(args.record)
         check_required_records(args.require_record, records)
         timeout = pair_timeout(cfg)
-        check_devices(args.devices, args.dry_run)
+        models = RP.MODEL_SETS[args.models]
+        e1_models = (cfg.get("e1") or {}).get("models")
+        if e1_models is not None and set(models) - set(e1_models):
+            raise StartError(f"설정의 e1.models {e1_models} 밖의 모델은 돌리지 않는다 (--models {args.models})")
+        shard = parse_shard(args.shard)
+        if shard != (1, 1) and args.import_from:
+            raise StartError("--shard와 --import-from은 함께 쓰지 않는다 (조각 프로세스가 같은 폴더에 동시에 복사하지 않게)")
+        check_devices(args.devices, args.dry_run, models)
         runs_dir = T.resolve_runs_dir(cfg, args.runs_dir)
         group_dir = runs_dir / args.run_group
         check_paths(runs_dir, group_dir, args.export_dir)
     except (T.RunError, StartError, OSError, KeyError) as e:
         say(f"오류 (시작하지 않았다): {e}")
         return EXIT_STOPPED
-    plan, epochs = build_plan(cfg), cfg["training"]["epochs"]
+    plan_all, epochs = build_plan(cfg), cfg["training"]["epochs"]
+    plan = shard_plan(plan_all, shard)
+    foreign = [p for p in plan_all if p not in plan]  # 다른 조각이 맡은 단위 (조각이 없으면 비었다)
     if probe_environment is None:
         current = current_environment(cfg, cfg_bytes, runs_dir, devices=args.devices)
     else:
         current = probe_environment(cfg, cfg_bytes, runs_dir)
     current = {**current, "records": records}  # 이번 실행이 run_pair.py로 넘길 --record (세션의 external과 대조)
     required = tuple(args.require_record)
-    st = Status(args, argv, cfg_path, cfg_bytes, cfg, timeout, runs_dir, group_dir, plan, current)
+    st = Status(args, argv, cfg_path, cfg_bytes, cfg, timeout, runs_dir, group_dir, plan, current, models, shard)
     say(f"run group {args.run_group}, 실행 기록 {group_dir}, 설정 {cfg_path} (sha256 {sha256_bytes(cfg_bytes)[:12]}), "
         f"epoch {epochs}, 쌍 {len(plan)}개" + (" [dry-run: 아무것도 실행, 복사, 기록하지 않는다]" if args.dry_run else ""))
+    if models != MODELS or shard != (1, 1):
+        say(f"모델 {''.join(models)}, 장치 {' '.join(args.devices)}, 조각 {shard[0]}/{shard[1]} "
+            f"(전체 계획 {len(plan_all)}개 가운데 {len(plan)}개)")
     ctx = {"args": args, "runs_dir": runs_dir, "group_dir": group_dir, "epochs": epochs, "cfg_bytes": cfg_bytes,
-           "timeout": timeout, "current": current, "plan": plan, "status": st, "required_records": required}
+           "timeout": timeout, "current": current, "plan": plan, "plan_all": plan_all, "status": st,
+           "required_records": required, "models": models}
     judgments = {}
     try:
         if args.import_from:
             try:
                 ip = plan_import(args.import_from, args.run_group, runs_dir)
                 metas = {**group_run_metas(group_dir), **ip["candidate_metas"]}
-                pre = environment_check(metas, current, plan, required)
+                pre = environment_check(metas, current, plan_all, required, models)
                 say(f"가져오기 계획: 복사 {len(ip['copy'])}개 ({ip['bytes'] / 2 ** 20:.1f} MB), 이미 같은 파일 "
                     f"{len(ip['same'])}개, 이 세션에서 바뀐 파일 {len(ip['superseded'])}개, 뺀 파일 {len(ip['excluded'])}개"
                     + (f", manifest 없는 zip {ip['ignored_zips']}" if ip["ignored_zips"] else ""))
@@ -1305,8 +1379,8 @@ def main(argv=None, *, run_command=None, probe_environment=None):
             except StartError as e:
                 st.obj["invocation"]["import"] = {**(st.obj["invocation"]["import"] or {}), "error": str(e)}
                 return st.finish(EXIT_STOPPED, "가져오기에서 멈췄다", None, str(e))
-        judgments = judge_all(group_dir, plan, epochs, cfg_bytes)
-        env = environment_check(group_run_metas(group_dir), current, plan, required)
+        judgments = judge_all(group_dir, plan, epochs, cfg_bytes, models)
+        env = environment_check(group_run_metas(group_dir), current, plan_all, required, models)
         show_environment(env, current)
         show_plan(plan, judgments, timeout)
         st.update(judgments, plan, group_dir, env)
@@ -1314,13 +1388,17 @@ def main(argv=None, *, run_command=None, probe_environment=None):
         if not args.dry_run:
             try:
                 st.obj["invocation"]["exports"] += export_pending(group_dir, args.run_group, args.export_dir,
-                                                                  judgments, st.environment())
+                                                                  judgments, st.environment(), models)
             except StartError as e:
                 return st.finish(EXIT_STOPPED, "내보내기에서 멈췄다", None, str(e))
         if stop is not None:
             return st.finish(*stop)
+        other = foreign_failures(group_dir, foreign, models)
+        if other:
+            return st.finish(EXIT_PAIR_FAILED, "다른 조각의 단위에 실패 기록이 있어 시작하지 않는다", None,
+                             "; ".join(other[:4]))
         if args.dry_run:
-            t = timing(group_dir, plan, judgments)
+            t = timing(group_dir, plan, judgments, models)
             if t["estimate_seconds_left"] is not None:
                 say(f"남은 쌍 {t['pairs_left']}개, 끝난 쌍의 평균으로 어림하면 약 {t['estimate_seconds_left'] / 60:.0f}분")
             return st.finish(EXIT_OK, "dry-run: 시작 전 검사에서 멈출 이유가 없다")
@@ -1329,15 +1407,19 @@ def main(argv=None, *, run_command=None, probe_environment=None):
         for p in plan:
             if judgments[p]["state"] == COMPLETE:
                 continue
+            other = foreign_failures(group_dir, foreign, models)
+            if other:
+                return st.finish(EXIT_PAIR_FAILED, "다른 조각의 단위에 실패 기록이 생겨 다음 단위를 시작하지 않는다", p,
+                                 "; ".join(other[:4]))
             try:
                 outcome = run_one_pair(ctx, p[0], p[1], judgments[p], run_command)
             except StartError as e:
                 outcome = (EXIT_STOPPED, str(e), None)
-            judgments[p] = judge_pair(group_dir, p[0], p[1], epochs, cfg_bytes)
+            judgments[p] = judge_pair(group_dir, p[0], p[1], epochs, cfg_bytes, models)
             st.update(judgments, plan, group_dir)
             try:
                 st.obj["invocation"]["exports"] += export_pending(group_dir, args.run_group, args.export_dir,
-                                                                  judgments, st.environment())
+                                                                  judgments, st.environment(), models)
             except StartError as e:
                 return st.finish(EXIT_STOPPED, "내보내기에서 멈췄다", p, str(e))
             if outcome is not None:
@@ -1347,7 +1429,7 @@ def main(argv=None, *, run_command=None, probe_environment=None):
         return st.finish(EXIT_OK, f"모든 쌍({len(plan)}개)이 complete다")
     except KeyboardInterrupt:
         if judgments:
-            judgments = judge_all(group_dir, plan, epochs, cfg_bytes)
+            judgments = judge_all(group_dir, plan, epochs, cfg_bytes, models)
             st.update(judgments, plan, group_dir)
         return st.finish(EXIT_INTERRUPTED, "Ctrl-C로 멈췄다. 진행 중이던 쌍은 다음 실행에서 이어 간다")
 

@@ -36,6 +36,11 @@ timeout(seconds, timed_out, at)에 남기고 종료 코드 3으로 끝낸다. �
   python scripts/run_pair.py --fold 0 --seed 2026 --config configs/v2_p1.yaml --run-group pilot_p1 --record container_image=IMAGE
   python scripts/run_pair.py --fold 0 --seed 2026 --config configs/v2_p1.yaml --run-group pilot_p1 --resume
   --devices cuda:0 cuda:0  처럼 같은 장치를 주면 A, B 순서로 돈다 (GPU가 하나일 때).
+
+모델 A만 (--models A. 추가 실험 E1, docs/design.md 13.1). 학습 프로세스 하나(A)만 --devices의 장치 하나에서 띄운다. 대조할 짝이
+없어 src.train.check_pair를 하지 않고, A가 0으로 끝나면 종료 코드 0이다. 로그 폴더와 pair_result.json의 형식은 같고
+pair_result.json에 models가 더 들어간다. 기본(--models AB)의 동작은 위와 같다.
+  python scripts/run_pair.py --fold 0 --seed 2026 --config configs/e1_p1.yaml --run-group e1_p1 --models A --devices cuda:0
 """
 import argparse
 import math
@@ -55,6 +60,7 @@ import src.train as T  # noqa: E402
 from src.config import DEFAULT_CONFIG, json_bytes  # noqa: E402
 
 MODELS = ("A", "B")
+MODEL_SETS = {"AB": MODELS, "A": ("A",)}  # --models. A만은 추가 실험 E1 (docs/design.md 13.1)
 LOG_DIR = "pair_logs"
 RESULT_FILE = "pair_result.json"
 TERMINATE_GRACE_SECONDS = 30  # SIGTERM 뒤 이만큼 기다렸다가 SIGKILL (프로세스 정리용. 학습 값이 아니다)
@@ -68,8 +74,10 @@ def build_parser():
     ap.add_argument("--fold", type=int, required=True)
     ap.add_argument("--seed", type=int, required=True)
     ap.add_argument("--run-group", required=True)
-    ap.add_argument("--devices", nargs=2, default=["cuda:0", "cuda:1"], metavar=("DEV_A", "DEV_B"),
-                    help="A와 B의 장치 (기본 cuda:0 cuda:1). 같으면 A가 끝난 뒤 B를 돌린다")
+    ap.add_argument("--devices", nargs="+", default=["cuda:0", "cuda:1"], metavar="DEV",
+                    help="A와 B의 장치 (기본 cuda:0 cuda:1). 같으면 A가 끝난 뒤 B를 돌린다. --models A면 장치 하나")
+    ap.add_argument("--models", choices=tuple(MODEL_SETS), default="AB",
+                    help="돌릴 모델 (기본 AB: A와 B 한 쌍. A: 모델 A만, 추가 실험 E1)")
     ap.add_argument("--smoke-steps", type=int, default=None)
     ap.add_argument("--stop-after-epoch", type=int, default=None)
     ap.add_argument("--resume", action="store_true")
@@ -142,10 +150,15 @@ def default_launcher(argv):
     return [sys.executable, "-m", "src.train", *argv]
 
 
+def models_of(args):
+    """--models가 고른 모델 (기본 A와 B)."""
+    return MODEL_SETS[getattr(args, "models", "AB")]
+
+
 def run_dirs(args, runs_dir):
     """{모델: 대조할 폴더}. --smoke-steps면 smoke 폴더다."""
     out = {}
-    for m in MODELS:
+    for m in models_of(args):
         d = runs_dir / args.run_group / T.run_name(args.fold, args.seed, m)
         out[m] = d / T.SMOKE_DIR if args.smoke_steps is not None else d
     return out
@@ -160,6 +173,12 @@ def precheck(args):
                                  resume=args.resume, allow_commit_change=args.allow_commit_change,
                                  num_workers=args.num_workers), cfg)
     T.parse_records(args.record)
+    models = models_of(args)
+    if len(args.devices) != len(models):
+        raise T.RunError(f"--devices는 모델 {''.join(models)}마다 하나씩 {len(models)}개다 (받은 값 {args.devices})")
+    e1_models = (cfg.get("e1") or {}).get("models")
+    if e1_models is not None and set(models) - set(e1_models):
+        raise T.RunError(f"설정의 e1.models {e1_models} 밖의 모델은 돌리지 않는다 (--models {args.models})")
     if args.timeout_seconds is not None and not (math.isfinite(args.timeout_seconds) and args.timeout_seconds > 0):
         raise T.RunError(f"--timeout-seconds는 0보다 큰 유한한 수다: {args.timeout_seconds}")
     for d in args.devices:
@@ -321,20 +340,23 @@ def main(argv=None, *, launcher=None):
         print(f"오류 (프로세스를 띄우지 않았다): {e}", file=sys.stderr, flush=True)
         return EXIT_PRECHECK
     dirs = run_dirs(args, runs_dir)
-    sequential = args.devices[0] == args.devices[1]
+    models = models_of(args)
+    sequential = len(models) == 2 and args.devices[0] == args.devices[1]
     kill_other = not args.keep_other_on_failure
     log_dir = new_dir(runs_dir / args.run_group / LOG_DIR / f"fold{args.fold}_seed{args.seed}",
                       f"{_stamp()}_{mode_of(args)}")
     lock = threading.Lock()
     procs = {m: Proc(m, launch(train_argv(args, runs_dir, m, dev)), log_dir / f"{m}.log", lock)
-             for m, dev in zip(MODELS, args.devices)}
+             for m, dev in zip(models, args.devices)}
     result = {"format": "tone_emotion_pair_result_v1", "started_at": _now(), "argv": argv, "mode": mode_of(args),
               "fold_id": args.fold, "seed": args.seed, "run_group": args.run_group, "runs_dir": str(runs_dir),
-              "devices": {m: d for m, d in zip(MODELS, args.devices)}, "sequential": sequential,
+              "devices": {m: d for m, d in zip(models, args.devices)}, "sequential": sequential,
               "kill_other_on_failure": kill_other, "common_args": common_args(args, runs_dir),
               "timeout": {"seconds": args.timeout_seconds, "timed_out": False, "at": None}}
-    print(f"[run_pair] 로그 {log_dir}. " + ("같은 장치라 A, B 순서로 돈다" if sequential else "A와 B를 함께 돌린다"),
-          flush=True)
+    if models != MODELS:
+        result["models"] = list(models)
+    how = "모델 A만 돈다" if models != MODELS else ("같은 장치라 A, B 순서로 돈다" if sequential else "A와 B를 함께 돌린다")
+    print(f"[run_pair] 로그 {log_dir}. {how}", flush=True)
     interrupted = False
     try:
         if run_processes(procs, sequential, kill_other, args.timeout_seconds):
@@ -345,8 +367,8 @@ def main(argv=None, *, launcher=None):
             p.terminate()
             p.finish()
     result["processes"] = {m: procs[m].record(dirs[m].parent if args.smoke_steps is not None else dirs[m])
-                           for m in MODELS}
-    codes = {m: procs[m].popen.returncode if procs[m].popen else None for m in MODELS}
+                           for m in models}
+    codes = {m: procs[m].popen.returncode if procs[m].popen else None for m in models}
     if interrupted:
         exit_code, pair = EXIT_INTERRUPTED, {"performed": False, "mismatches": None, "error": "Ctrl-C로 멈췄다"}
     elif result["timeout"]["timed_out"]:
@@ -354,6 +376,9 @@ def main(argv=None, *, launcher=None):
             "performed": False, "mismatches": None,
             "error": f"시간 제한(--timeout-seconds {args.timeout_seconds:g}초)이 지나 학습 프로세스를 끝냈거나 시작하지 "
                      "않아 대조하지 않았다"}
+    elif all(c == 0 for c in codes.values()) and models != MODELS:
+        exit_code, pair = EXIT_OK, {"performed": False, "mismatches": None, "error": None,
+                                    "note": "모델 A만 돌려 대조할 짝이 없다 (--models A)"}
     elif all(c == 0 for c in codes.values()):
         pair = compare(dirs)
         exit_code = EXIT_OK if pair["performed"] and not pair["mismatches"] else EXIT_PAIR_MISMATCH
@@ -367,7 +392,7 @@ def main(argv=None, *, launcher=None):
     print("[run_pair] ---- 결과 ----", flush=True)
     if result["timeout"]["timed_out"]:
         print(f"[run_pair] 시간 제한 {args.timeout_seconds:g}초가 지나 멈췄다 ({result['timeout']['at']})", flush=True)
-    for m in MODELS:
+    for m in models:
         r = result["processes"][m]
         note = ""
         if args.smoke_steps is None and r["returncode"] not in (0, None) and r["run_dir_exists"] \
@@ -375,7 +400,9 @@ def main(argv=None, *, launcher=None):
             note = " (실행 폴더에 last.pt가 없거나 failure.json이 있어 resume할 수 없다. 폴더를 확인한다)"
         print(f"[run_pair] {m}: {r['status']}, 종료 코드 {r['returncode']}, 장치 {result['devices'][m]}{note}",
               flush=True)
-    if pair["performed"]:
+    if pair.get("note"):
+        print(f"[run_pair] 대조하지 않았다: {pair['note']}", flush=True)
+    elif pair["performed"]:
         if pair["mismatches"]:
             print(f"[run_pair] 대조: 어긋난 항목 {len(pair['mismatches'])}개", flush=True)
             for x in pair["mismatches"]:

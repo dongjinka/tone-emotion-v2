@@ -9,7 +9,8 @@
 #   GPU 사용률과 메모리와 compute 프로세스, 작업별 최신 단계 기록(<작업>_<UTC>_steps.tsv)의 마지막 단계와 종료 코드와 로그
 #   끝 3줄, 실패 요약(/workspace/runs_pilot와 /workspace/runs 아래 failure.json마다 실행 폴더, run_meta.json의 커밋과 run
 #   group, fold, seed, 모델, where, violations, time. pair_result.json의 종료 코드. Final CV 실패 기록), 조건(P1, P2)마다
-#   final_cv_status.json 요약과 게이트 파일, 내보내기 zip, MELD 캐시 폴더가 있는지(읽기만 한다), 디스크 여유.
+#   final_cv_status.json 요약과 게이트 파일, 추가 실험 E1(run group e1_p1)의 조각별 상태 파일과 합친 상태 파일과 게이트
+#   파일, 내보내기 zip, MELD 캐시 폴더가 있는지(읽기만 한다), 디스크 여유. 작업 목록은 common.sh의 JOBS와 EXTRA_JOBS다.
 #   JSON은 인스턴스에 uv가 설치한 Python(3.12.14, 표준 라이브러리만)으로 읽는다. 시스템 python3는 없다. 그 Python이 없으면
 #   (setup.sh 전) 파일 경로와 원문 일부만 보인다. 환경변수, 토큰, 키는 출력하지 않는다.
 # ssh: vast.ai가 준 대상에 묻지 않고 실패하는 옵션과 시간 상한을 붙인다 (common.sh의 SSH_POLL_OPTS).
@@ -46,7 +47,7 @@ def short(v, n=400):
     return s if len(s) <= n else s[:n] + " ..."
 
 
-status_path, gate_path = Path(sys.argv[1]), Path(sys.argv[2])
+status_path, gate_path = Path(sys.argv[1]), (Path(sys.argv[2]) if len(sys.argv) > 2 else None)
 if not status_path.is_file():
     print(f"상태 파일 {status_path}: 없음")
 else:
@@ -69,7 +70,9 @@ else:
             print(f"  환경 대조: {'모두 같다' if check.get('ok') else '다르다'}")
             for line in (check.get("problems") or [])[:5]:
                 print(f"    - {short(line, 200)}")
-if not gate_path.is_file():
+if gate_path is None:
+    pass
+elif not gate_path.is_file():
     print(f"게이트 파일 {gate_path}: 없음")
 else:
     g = load(gate_path)
@@ -89,7 +92,7 @@ remote_status() {  # 원격에서 도는 스크립트: 앞에 함수와 파이�
 set -uo pipefail
 export LC_COLLATE=C
 ws=$1 logs=$2 runs_pilot=$3 runs=$4 export_dir=$5 conds=$6 uv_dir=$7 pyver=$8 proc=$9
-meld_cache=${10} group_prefix=${11} end_mark=${12} jobs=${13} prefix=${14}
+meld_cache=${10} group_prefix=${11} end_mark=${12} jobs=${13} prefix=${14} e1_group=${15} e1_gate=${16}
 hdr() { printf '\n== %s ==\n' "$1"; }
 clip() { tr -d '\r' | cut -c 1-300; }
 has_tmux=0
@@ -206,6 +209,22 @@ for c in $conds; do
   fi
 done
 
+hdr "추가 실험 E1 (run group $e1_group, 조각 2개를 GPU마다 하나씩 돌린 뒤 합친다)"
+for f in final_cv_status_shard1of2.json final_cv_status_shard2of2.json final_cv_status.json; do
+  if [ -n "$py" ] && [ "$f" = final_cv_status.json ]; then
+    "$py" -I -X utf8 -c "$STATUS_PY" "$runs/$e1_group/$f" "$e1_gate" </dev/null 2>&1 || echo "요약을 만들지 못했다"
+  elif [ -n "$py" ]; then
+    "$py" -I -X utf8 -c "$STATUS_PY" "$runs/$e1_group/$f" </dev/null 2>&1 || echo "요약을 만들지 못했다"
+  elif [ -f "$runs/$e1_group/$f" ]; then
+    echo "상태 파일 $runs/$e1_group/$f: 있음"
+  else
+    echo "상태 파일 $runs/$e1_group/$f: 없음"
+  fi
+done
+if [ -z "$py" ]; then
+  if [ -f "$e1_gate" ]; then echo "게이트 파일 $e1_gate: 있음"; else echo "게이트 파일 $e1_gate: 없음"; fi
+fi
+
 hdr "내보내기 ($export_dir)"
 if [ -d "$export_dir" ]; then
   nz=0
@@ -230,7 +249,8 @@ EOF
 
 RC=0
 OUT=$(remote_status | remote_bash "$WS" "$LOG_DIR" "$RUNS_PILOT_DIR" "$RUNS_FINAL_DIR" "$EXPORT_DIR" "$CONDITIONS" "$UV_DIR" \
-  "$PYTHON_VERSION" "$PROC_DIR" "$MELD_CACHE_REMOTE" "$RUN_GROUP_FINAL_PREFIX" "$REMOTE_END_MARK" "$JOBS" "$JOB_SESSION_PREFIX") \
+  "$PYTHON_VERSION" "$PROC_DIR" "$MELD_CACHE_REMOTE" "$RUN_GROUP_FINAL_PREFIX" "$REMOTE_END_MARK" "$JOBS $EXTRA_JOBS" \
+  "$JOB_SESSION_PREFIX" "$E1_RUN_GROUP" "$E1_GATE") \
   || RC=$?
 NL=$'\n'
 if [ "$RC" -eq 0 ] && [ "${OUT##*"$NL"}" = "$REMOTE_END_MARK" ]; then

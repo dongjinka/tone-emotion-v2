@@ -215,6 +215,9 @@ def make_cells(manifest, fold, clip_ids, role="train"):
     if bad:
         raise LeakageError(f"fold {fold.fold_id}: {role}이 아닌 clip {len(bad)}개가 sampler에 들어오려 한다 "
                            f"(예: {bad[:3]})")
+    held = [c for c in ids if c in manifest.held_out]
+    if held:
+        raise LeakageError(f"fold {fold.fold_id}: E1 평가 문장 clip {len(held)}개가 sampler에 들어오려 한다 (예: {held[:3]})")
     row_of = {c: i for i, c in enumerate(manifest.clip_ids)}
     cells = {}
     for c in ids:
@@ -499,6 +502,7 @@ def _make_meta(fi, settings, manifest, fold, seed, epochs, steps, shape, data_sh
         "rules": _rules(settings["speaker_order"]),
         "stop_criterion": stop,
         "stats": stats,
+        **({"clip_filter": manifest.clip_filter} if manifest.clip_filter is not None else {}),  # E1만 (v2 meta는 그대로)
     }
 
 

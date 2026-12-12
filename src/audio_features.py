@@ -495,6 +495,9 @@ def compute_norm_stats(cache, fold, manifest, clip_ids=None):
     if bad:
         raise LeakageError(f"fold {fold.fold_id}: train이 아닌 clip {len(bad)}개가 통계에 들어오려 한다 "
                            f"(예: {bad[:3]})")
+    held = [c for c in ids if c in getattr(manifest, "held_out", ())]
+    if held:
+        raise LeakageError(f"fold {fold.fold_id}: E1 평가 문장 clip {len(held)}개가 통계에 들어오려 한다 (예: {held[:3]})")
     if manifest.sha256 != cache.manifest_sha256:
         raise CacheMismatchError("manifest와 캐시의 manifest sha256이 다르다")
     missing = [c for c in ids if c not in cache]

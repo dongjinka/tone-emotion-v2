@@ -5,6 +5,11 @@ hard 라벨은 manifest의 label_id(VoiceVote)만 쓴다. 파일명을 해석하
 soft target은 manifests/soft_labels.csv에서 읽어 학습과 val에만 넘긴다 (test와 MELD Dataset에는 넘기지 않는다).
 Speaker ID는 sampler와 SAC mask용으로 돌려줄 뿐 모델에는 넣지 않는다.
 
+추가 실험 E1 (docs/design.md 13.1). 설정에 e1 절이 있을 때만 load_manifest가 sentence_code 열을 더 읽어 평가 문장의 clip을
+held_out으로 표시한다. 학습과 선택이 clip을 고르는 곳은 모두 Manifest.clips_of를 거치므로 (train과 val Dataset, batch plan,
+정규화 통계, val 진단 batch) 이 함수 하나가 평가 문장을 뺀다. clip_ids, 화자, 라벨은 manifest 전체 그대로 둔다 (soft label과
+캐시, batch plan의 행 번호가 manifest 전체를 기준으로 한다). e1 절이 없으면 held_out은 비어 있고 동작은 v2와 같다.
+
 Dataset의 입력 만들기 (design.md 3절)
   1. 캐시에서 정규화 전 log-mel의 실제 프레임 [n_mels, n_real]을 읽는다.
   2. 그 fold의 train 통계(전역 scalar 평균, 표준편차)로 정규화한다. val과 test에도 train 통계를 쓴다.
@@ -25,6 +30,7 @@ from src.config import repo_path, sha256_file
 from src.soft_labels import SoftLabelError
 
 MANIFEST_COLUMNS = ("clip_id", "wav_path", "speaker_id", "label_id")  # 읽는 열은 이것뿐이다
+E1_COLUMN = "sentence_code"  # 설정에 e1 절이 있을 때만 더 읽는다
 ROLES = ("train", "val", "test")
 
 
@@ -55,6 +61,8 @@ class Manifest:
     speaker: dict
     label: dict
     speakers: frozenset
+    held_out: frozenset = frozenset()  # E1 평가 문장의 clip (학습과 선택에서 뺀다). e1 절이 없으면 비어 있다
+    clip_filter: dict = None           # E1 평가 문장 규칙과 개수 (기록용). e1 절이 없으면 None
 
     def __contains__(self, clip_id):
         return clip_id in self.speaker
@@ -79,16 +87,49 @@ class Manifest:
         return self.wav_path[clip_id]
 
     def clips_of(self, speakers):
-        """화자 집합에 속한 clip_id (manifest 순)."""
+        """화자 집합에 속한 clip_id (manifest 순). held_out(E1 평가 문장) clip은 뺀다."""
         s = set(speakers)
-        return [c for c in self.clip_ids if self.speaker[c] in s]
+        return [c for c in self.clip_ids if self.speaker[c] in s and c not in self.held_out]
+
+    def held_out_of(self, speakers):
+        """화자 집합에 속한 held_out(E1 평가 문장) clip_id (manifest 순). 평가(scripts/eval_e1.py)만 쓴다."""
+        s = set(speakers)
+        return [c for c in self.clip_ids if self.speaker[c] in s and c in self.held_out]
+
+
+def e1_held_out(cfg, clip_ids, sentence_codes):
+    """설정의 e1 절과 sentence_code 열 -> (held_out clip frozenset, 기록 dict). 규칙과 개수가 설정과 다르면 ManifestError.
+
+    평가 문장은 sentence_code를 알파벳 순으로 정렬한 위치 e1.sentence_positions(0부터)의 코드다.
+    """
+    e1 = cfg["e1"]
+    if any(not c for c in sentence_codes):
+        raise ManifestError(f"{E1_COLUMN} 열에 빈 값이 있다")
+    codes = sorted(set(sentence_codes))
+    pos = list(e1["sentence_positions"])
+    if len(codes) != e1["n_sentence_codes"] or any(not 0 <= i < len(codes) for i in pos) or len(set(pos)) != len(pos):
+        raise ManifestError(f"문장 코드 {len(codes)}개 (설정 e1.n_sentence_codes {e1['n_sentence_codes']}), 위치 {pos}")
+    held_codes = [codes[i] for i in pos]
+    if held_codes != list(e1["held_out_codes"]):
+        raise ManifestError(f"위치 {pos}의 문장 코드 {held_codes}가 설정 e1.held_out_codes {e1['held_out_codes']}와 다르다")
+    held = frozenset(c for c, code in zip(clip_ids, sentence_codes) if code in set(held_codes))
+    if len(held) != e1["n_held_out_clips"] or len(clip_ids) - len(held) != e1["n_kept_clips"]:
+        raise ManifestError(f"평가 문장 clip {len(held)}개, 나머지 {len(clip_ids) - len(held)}개가 설정 "
+                            f"e1.n_held_out_clips {e1['n_held_out_clips']}, n_kept_clips {e1['n_kept_clips']}와 다르다")
+    record = {"rule": "manifest의 sentence_code를 알파벳 순으로 정렬해 sentence_positions(0부터)의 코드를 평가 문장으로 "
+                      "둔다. 평가 문장 clip은 학습, val, batch plan, 정규화 통계에 넣지 않는다 (docs/design.md 13.1)",
+              "sentence_positions": pos, "held_out_codes": held_codes, "sentence_codes_sorted": codes,
+              "n_held_out_clips": len(held), "n_kept_clips": len(clip_ids) - len(held)}
+    return held, record
 
 
 def load_manifest(cfg, path=None, verify_meta=True):
     """manifest csv를 읽는다. 기본 경로와 meta 대조는 설정의 data.manifest, data.manifest_meta."""
     path = Path(path) if path is not None else repo_path(cfg["data"]["manifest"])
     sha = _verify_against_meta(path, repo_path(cfg["data"]["manifest_meta"])) if verify_meta else sha256_file(path)
-    df = pd.read_csv(path, usecols=list(MANIFEST_COLUMNS), dtype=str, keep_default_na=False)
+    e1 = cfg.get("e1") is not None
+    cols = list(MANIFEST_COLUMNS) + ([E1_COLUMN] if e1 else [])
+    df = pd.read_csv(path, usecols=cols, dtype=str, keep_default_na=False)
     ids = df.clip_id.tolist()
     if not ids or len(ids) != len(set(ids)) or any(not c for c in ids):
         raise ManifestError(f"{path}: clip_id가 비었거나 중복이 있다")
@@ -98,9 +139,10 @@ def load_manifest(cfg, path=None, verify_meta=True):
     n_cls = cfg["labels"]["num_classes"]
     if any(not 0 <= v < n_cls for v in labels):
         raise ManifestError(f"{path}: label_id가 0~{n_cls - 1} 밖에 있다")
+    held, record = e1_held_out(cfg, ids, df[E1_COLUMN].tolist()) if e1 else (frozenset(), None)
     return Manifest(path=path, sha256=sha, clip_ids=tuple(ids), wav_path=dict(zip(ids, df.wav_path)),
                     speaker=dict(zip(ids, df.speaker_id)), label=dict(zip(ids, labels)),
-                    speakers=frozenset(df.speaker_id))
+                    speakers=frozenset(df.speaker_id), held_out=held, clip_filter=record)
 
 
 @dataclass(frozen=True)
@@ -175,7 +217,8 @@ class CremaLogMelDataset(Dataset):
     soft label은 train과 val에만 준다 (test에 주면 LeakageError).
     stats는 compute_norm_stats가 만든 그 fold의 train 통계다. fold가 다르거나 다른 설정, manifest, 캐시 빌드에서 왔으면
     예외를 낸다. cache는 데이터 sha256을 확인하고 연 것(data_verified)이어야 한다.
-    clip_ids를 주면 그 clip만 쓴다. manifest 밖이면 ManifestError, 이 역할의 화자가 아니면 LeakageError.
+    clip_ids를 주면 그 clip만 쓴다. manifest 밖이면 ManifestError, 이 역할의 화자가 아니거나 E1 평가 문장(manifest.held_out)
+    clip이면 LeakageError. clip_ids가 없으면 manifest.clips_of(이 역할의 화자)이므로 평가 문장 clip은 들어가지 않는다.
     """
 
     def __init__(self, cfg, fold, role, manifest, cache, stats, clip_ids=None, allow_incomplete_stats=False,
@@ -202,6 +245,8 @@ class CremaLogMelDataset(Dataset):
             role_set = set(role_clips)
             for c in ids:
                 spk = manifest.speaker_of(c)  # manifest 밖이면 ManifestError
+                if c in manifest.held_out:
+                    raise LeakageError(f"{c}: E1 평가 문장 clip이다. 학습과 선택의 Dataset에 넣지 않는다")
                 if c not in role_set:
                     raise LeakageError(f"{c}: 화자 {spk}는 fold {fold.fold_id}의 {fold.role_of(spk)}이지 {role}가 아니다")
         self.fold_id, self.role = fold.fold_id, role

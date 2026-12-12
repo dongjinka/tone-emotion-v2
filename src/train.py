@@ -310,6 +310,9 @@ def check_args(args, cfg):
         problems.append("--allow-commit-change는 --resume과 함께만 쓴다")
     if args.num_workers is not None and args.num_workers < 0:
         problems.append("--num-workers는 0 이상")
+    e1_models = (cfg.get("e1") or {}).get("models")
+    if e1_models is not None and getattr(args, "model", None) is not None and args.model not in e1_models:
+        problems.append(f"--model은 설정의 e1.models {e1_models} 가운데 하나 (받은 값 {args.model}. docs/design.md 13.1)")
     if problems:
         raise RunError(f"명령행 인자가 규칙에 맞지 않는다: {problems}")
 
@@ -530,6 +533,9 @@ class Data:
                             self.stats, None, False, self.soft, also=(ValueError,))
         self.train_clip_list_sha256 = clip_list_sha256(self.train_ds.clip_ids)
         self.val_clip_list_sha256 = clip_list_sha256(self.val_ds.clip_ids)
+        held = self.manifest.held_out & (set(self.train_ds.clip_ids) | set(self.val_ds.clip_ids))
+        if held:  # E1 평가 문장 clip은 학습과 선택에 들어가지 않는다 (Manifest.clips_of가 이미 뺀다. 여기서 한 번 더 본다)
+            raise RunError(f"E1 평가 문장 clip {len(held)}개가 train이나 val Dataset에 있다. 학습을 시작하지 않는다")
         if self.stats.clip_list_sha256 != self.train_clip_list_sha256:
             raise RunError(f"fold {fold_id} 통계의 clip 목록 sha256이 이 fold의 train clip 목록과 다르다")
         self.sampler = _load("batch plan과 train Dataset", PlanBatchSampler, self.plan, self.train_ds, 0)
@@ -1062,7 +1068,8 @@ def make_run_meta(r, identity, cfg_path, code, weights, init_sha, seeds, det, re
                  "n_train_speakers": len(data.fold.train), "n_val_speakers": len(data.fold.val),
                  "cache_format": data.cache.meta.get("cache_format"), "cache_data_sha256": data.cache.data_sha256,
                  "cache_index_sha256": data.cache.meta.get("index_sha256"),
-                 "soft_labels_sha256": data.soft.sha256},
+                 "soft_labels_sha256": data.soft.sha256,
+                 **({"clip_filter": data.manifest.clip_filter} if data.manifest.clip_filter is not None else {})},
         "norm_stats": {"file_sha256": data.stats_file_sha256, "fold_id": st.fold_id, "mean": st.mean, "std": st.std,
                        "n_clips": st.n_clips, "n_real_frames": st.n_real_frames, "n_pad_frames": st.n_pad_frames,
                        "clip_list_sha256": st.clip_list_sha256, "cache_data_sha256": st.cache_data_sha256},
