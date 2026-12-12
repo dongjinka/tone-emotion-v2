@@ -78,3 +78,16 @@ WavLM(`wavlm_base_plus`)과 AST(`ast_audioset`)의 저장소, revision, 파일�
 - 받기와 대조: `python scripts/fetch_weights.py`. 없는 파일만 받는다(두 모델 약 724 MB). 이미 있는 파일은 덮어쓰지 않고 대조만 하며 다르면 멈춘다.
 - 대조만: `python scripts/fetch_weights.py --check [--only <키>]`. 없거나 다르거나 고정하지 않은 파일이 폴더에 있으면 종료 코드 1.
 - 인스턴스: `setup.sh`가 `HF_WEIGHTS_DIR=/workspace/inputs/hf_weights`로 받아 대조하고 파일마다 크기와 sha256을 환경 기록의 `hf_weights`에 남긴다.
+
+## 추가 실험 E3 원격 실행 (`docs/design.md` 14절. 탐색 실험)
+- 인스턴스: RTX 3090 2개, CUDA 13.2 이상, 디스크 60 GB 이상(세 실험의 실행 폴더가 쌓여 약 51 GB까지 쓴다). 이미지와 `TONE_CONTAINER_IMAGE`는 v2와 같다.
+- 캐시는 Mac에서 만들었고 sha256은 `scripts/remote/inputs_e3.sha256`에 있다. 아래 `<v1>`은 `../tone-emotion/outputs/cache`, `<v2>`는 이 저장소의 `outputs/cache`다.
+- 학습 중에는 MELD와 RAVDESS 캐시가 인스턴스에 없어야 한다. 세 실험의 게이트가 모두 생긴 뒤에만 올리고, 그 뒤에 평가한다.
+
+1. (Mac) `scripts/remote/push_code.sh "<ssh 대상>" <커밋>`
+2. (Mac) 학습 캐시: `LOGMEL_CACHE_DIR=<v1>/logmel CREMA_WAVE_CACHE_DIR=<v2>/crema_wave AST_FBANK_CACHE_DIR=<v2>/ast_fbank scripts/remote/push_inputs.sh "<ssh 대상>" e3`
+3. (인스턴스) `bash scripts/remote/setup.sh`. HF 가중치도 받아 sha256을 대조한다.
+4. (인스턴스) `bash scripts/remote/launch.sh e3_l`, 끝나면 `e3_w`, 끝나면 `e3_t`. 실험마다 5쌍(seed 2026)을 돌리고 10회가 모두 끝나면 `/workspace/logs/<실험>_gate.json`을 쓴다. Mac에서는 `status.sh`, `pull_exports.sh --watch`로 본다.
+5. (Mac) 평가 캐시: `MELD_LOGMEL_CACHE_DIR=<v1>/meld_logmel RAVDESS_LOGMEL_CACHE_DIR=<v2>/ravdess_logmel MELD_WAVE_CACHE_DIR=<v2>/meld_wave RAVDESS_WAVE_CACHE_DIR=<v2>/ravdess_wave MELD_AST_FBANK_CACHE_DIR=<v2>/meld_ast_fbank RAVDESS_AST_FBANK_CACHE_DIR=<v2>/ravdess_ast_fbank scripts/e3/push_e3_eval.sh "<ssh 대상>" e3_l e3_w e3_t`. 게이트가 하나라도 없으면 올리지 않는다.
+6. (인스턴스) `launch.sh eval_e3_l`, `eval_e3_w`, `eval_e3_t`를 차례로. CREMA-D OOF, MELD, RAVDESS 평가를 하고 zip으로 내보낸다.
+7. (Mac) `scripts/remote/pull_exports.sh` 또는 `fetch_results.sh`로 가져온다.
