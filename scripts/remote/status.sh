@@ -10,7 +10,9 @@
 #   끝 3줄, 실패 요약(/workspace/runs_pilot와 /workspace/runs 아래 failure.json마다 실행 폴더, run_meta.json의 커밋과 run
 #   group, fold, seed, 모델, where, violations, time. pair_result.json의 종료 코드. Final CV 실패 기록), 조건(P1, P2)마다
 #   final_cv_status.json 요약과 게이트 파일, 추가 실험 E1(run group e1_p1)의 조각별 상태 파일과 합친 상태 파일과 게이트
-#   파일, 내보내기 zip, MELD 캐시 폴더가 있는지(읽기만 한다), 디스크 여유. 작업 목록은 common.sh의 JOBS와 EXTRA_JOBS다.
+#   파일, 추가 실험 E3(e3_l, e3_w, e3_t)마다 상태 파일 요약과 게이트 파일과 평가 산출물(예측, 지표, RAVDESS) 수,
+#   내보내기 zip, MELD 캐시 폴더와 E3 평가 캐시 폴더가 있는지(읽기만 한다), 디스크 여유. 작업 목록은 common.sh의 JOBS와
+#   EXTRA_JOBS다.
 #   JSON은 인스턴스에 uv가 설치한 Python(3.12.14, 표준 라이브러리만)으로 읽는다. 시스템 python3는 없다. 그 Python이 없으면
 #   (setup.sh 전) 파일 경로와 원문 일부만 보인다. 환경변수, 토큰, 키는 출력하지 않는다.
 # ssh: vast.ai가 준 대상에 묻지 않고 실패하는 옵션과 시간 상한을 붙인다 (common.sh의 SSH_POLL_OPTS).
@@ -93,6 +95,7 @@ set -uo pipefail
 export LC_COLLATE=C
 ws=$1 logs=$2 runs_pilot=$3 runs=$4 export_dir=$5 conds=$6 uv_dir=$7 pyver=$8 proc=$9
 meld_cache=${10} group_prefix=${11} end_mark=${12} jobs=${13} prefix=${14} e1_group=${15} e1_gate=${16}
+e3_exps=${17} inputs=${18} e3_eval_prefixes=${19}
 hdr() { printf '\n== %s ==\n' "$1"; }
 clip() { tr -d '\r' | cut -c 1-300; }
 has_tmux=0
@@ -225,6 +228,20 @@ if [ -z "$py" ]; then
   if [ -f "$e1_gate" ]; then echo "게이트 파일 $e1_gate: 있음"; else echo "게이트 파일 $e1_gate: 없음"; fi
 fi
 
+for e in $e3_exps; do
+  hdr "추가 실험 E3 $e (run group $e)"
+  if [ -n "$py" ]; then
+    "$py" -I -X utf8 -c "$STATUS_PY" "$runs/$e/final_cv_status.json" "$logs/${e}_gate.json" </dev/null 2>&1 || echo "요약을 만들지 못했다"
+  else
+    if [ -f "$runs/$e/final_cv_status.json" ]; then echo "상태 파일 $runs/$e/final_cv_status.json: 있음"; else echo "상태 파일: 없음"; fi
+    if [ -f "$logs/${e}_gate.json" ]; then echo "게이트 파일 $logs/${e}_gate.json: 있음"; else echo "게이트 파일 $logs/${e}_gate.json: 없음"; fi
+  fi
+  np=$(count_match "$runs/$e"/evaluation/oof_predictions.csv "$runs/$e"/evaluation/meld_predictions.csv "$runs/$e"/evaluation/predictions_meta.json)
+  nm=$(count_match "$runs/$e"/evaluation/metrics_summary.csv "$runs/$e"/evaluation/per_speaker_accuracy.csv "$runs/$e"/evaluation/confusion_matrices.csv "$runs/$e"/evaluation/meld_metrics_by_model.csv "$runs/$e"/evaluation/failure_cases.csv "$runs/$e"/evaluation/metrics_meta.json)
+  nr=$(count_match "$runs"/ravdess/ravdess_"$e".json "$runs"/ravdess/ravdess_"$e"_predictions.csv "$runs"/ravdess/ravdess_"$e"_by_model.csv "$runs"/ravdess/ravdess_"$e"_summary.csv)
+  echo "평가 산출물: 예측 ${np}/3, 지표 ${nm}/6 ($runs/$e/evaluation), RAVDESS ${nr}/4 ($runs/ravdess)"
+done
+
 hdr "내보내기 ($export_dir)"
 if [ -d "$export_dir" ]; then
   nz=0
@@ -242,6 +259,11 @@ fi
 
 hdr "기타"
 if [ -e "$meld_cache" ]; then echo "MELD 캐시 폴더 $meld_cache: 있음"; else echo "MELD 캐시 폴더 $meld_cache: 없음 (P1과 P2 게이트 전에는 없어야 한다)"; fi
+here=""
+for c in $e3_eval_prefixes; do
+  if [ -e "$inputs/$c" ]; then here="$here $c"; fi
+done
+echo "E3 평가 캐시 폴더 ($inputs 아래): ${here:- 없음}${here:+ (있으면 E3 학습은 시작하지 않는다)}"
 df -Pk "$ws" 2>/dev/null | awk 'NR == 2 { printf "디스크 %s: 남은 %.1f GB / 전체 %.1f GB\n", $6, $4 / 1048576, $2 / 1048576 }'
 printf '%s\n' "$end_mark"
 EOF
@@ -250,7 +272,7 @@ EOF
 RC=0
 OUT=$(remote_status | remote_bash "$WS" "$LOG_DIR" "$RUNS_PILOT_DIR" "$RUNS_FINAL_DIR" "$EXPORT_DIR" "$CONDITIONS" "$UV_DIR" \
   "$PYTHON_VERSION" "$PROC_DIR" "$MELD_CACHE_REMOTE" "$RUN_GROUP_FINAL_PREFIX" "$REMOTE_END_MARK" "$JOBS $EXTRA_JOBS" \
-  "$JOB_SESSION_PREFIX" "$E1_RUN_GROUP" "$E1_GATE") \
+  "$JOB_SESSION_PREFIX" "$E1_RUN_GROUP" "$E1_GATE" "$E3_EXPERIMENTS" "$INPUTS_DIR" "$E3_EVAL_PREFIXES") \
   || RC=$?
 NL=$'\n'
 if [ "$RC" -eq 0 ] && [ "${OUT##*"$NL"}" = "$REMOTE_END_MARK" ]; then

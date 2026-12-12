@@ -163,6 +163,10 @@ E3_INPUTS = {
 }
 
 
+E3_CACHE_ENVS = {env for _, env, *_ in E3_INPUTS.values()}
+E3_SCRIPTS = ("train_e3.sh", "eval_e3.sh", "push_e3_eval.sh")  # scripts/e3/ (tests/test_e3_remote.py)
+
+
 def test_inputs_e3_sha256_matches_cache_meta():
     """inputs_e3.sha256(E3에 새로 올리는 캐시의 기준)은 접두어 7개 x 파일 3개이고 inputs.sha256과 겹치지 않는다. E3-L의 고정
     통계(outputs/stage1/e3_l/norm_stats.json)는 v2 logmel(inputs.sha256)과 같은 캐시를 가리킨다. 이 컴퓨터에 캐시가 있으면
@@ -293,16 +297,19 @@ def test_training_scripts_never_pass_meld():
         assert lines.index("require_no_meld") < first_work  # 무엇을 하기 전에 확인한다
     common = text("common.sh")
     assert not re.search(r"(?m)^\s*export[^\n]*MELD", common)  # 환경변수로 내보내지 않는다
-    allowed = {"MELD_CACHE_REMOTE=", "MELD_ENV_NAME="}
+    # E3: 학습 중에 없어야 할 평가 캐시 목록과, 실험마다 값을 정하는 e3_inputs(export하지 않는다)만 MELD를 다룬다
+    allowed = {"MELD_CACHE_REMOTE=", "MELD_ENV_NAME=", "E3_EVAL_PREFIXES=", "E3_EVAL_ENVS="}
+    assert not re.search(r"(?m)^\s*export\b", function_body(common, "e3_inputs"))
     rest = common
-    for fn in ("require_no_meld",):
+    for fn in ("require_no_meld", "require_no_eval_inputs", "e3_inputs"):
         rest = rest.replace(function_body(common, fn), "")
     for ln in rest.splitlines():
         s = ln.strip()
         if re.search(r"(?i)meld", s) and not s.startswith("#"):
             assert any(s.startswith(a) for a in allowed), s
-    for fn in ("instance_ready", "pytest_step", "build_record_args", "run_step", "start_log", "use_uv"):
-        assert not re.search(r"(?i)meld", function_body(common, fn)), fn
+    for fn in ("instance_ready", "pytest_step", "build_record_args", "run_step", "start_log", "use_uv", "e3_train_cache",
+               "e3_disk_check"):
+        assert not re.search(r"(?i)meld|ravdess", function_body(common, fn)), fn
 
 
 def test_training_commands_carry_records():
@@ -738,11 +745,22 @@ class Remote:
                 lines.append(f"{sha(data)}  {prefix}/{n}")
             self.caches[prefix] = d
         lines.append(f"{sha(b'w')}  checkpoints/resnet18-f37072fd.pth")
+        e3_lines = []  # E3 캐시 (inputs_e3.sha256의 접두어 7개)
+        for prefix, (data_name, *_) in E3_INPUTS.items():
+            d = tmp / "local" / prefix
+            d.mkdir(parents=True)
+            for n in (data_name, "index.csv", "meta.json"):
+                data = f"{prefix} {n}\n".encode() * 50
+                (d / n).write_bytes(data)
+                e3_lines.append(f"{sha(data)}  {prefix}/{n}")
+            self.caches[prefix] = d
         self.repo = tmp / "repo"
         (self.repo / "scripts" / "remote").mkdir(parents=True)
         for n in ALL_SCRIPTS:
             shutil.copy2(REMOTE / n, self.repo / "scripts" / "remote" / n)
+        shutil.copytree(REPO / "scripts" / "e3", self.repo / "scripts" / "e3")
         (self.repo / "scripts" / "remote" / "inputs.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (self.repo / "scripts" / "remote" / "inputs_e3.sha256").write_text("\n".join(e3_lines) + "\n", encoding="utf-8")
         (self.repo / ".gitignore").write_text("outputs/cache/\n", encoding="utf-8")
         git(self.repo, "init", "-q")
         git(self.repo, "add", "-A")
@@ -750,14 +768,16 @@ class Remote:
         self.commit = git(self.repo, "rev-parse", "HEAD")
 
     def env(self, **extra):
-        env = {k: v for k, v in os.environ.items() if k not in ("LOGMEL_CACHE_DIR", "MELD_LOGMEL_CACHE_DIR")}
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("LOGMEL_CACHE_DIR", "MELD_LOGMEL_CACHE_DIR") and k not in E3_CACHE_ENVS}
         env.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", FAKE_WS=str(self.ws), FAKE_LOG=str(self.log),
                    REAL_RSYNC=REAL_RSYNC or "", TMPDIR=str(self.tmp))
         env.update(extra)
         return env
 
     def run(self, name, *args, **env):
-        return subprocess.run([BASH, str(self.repo / "scripts" / "remote" / name), *args], capture_output=True,
+        sub = "e3" if name in E3_SCRIPTS else "remote"
+        return subprocess.run([BASH, str(self.repo / "scripts" / sub / name), *args], capture_output=True,
                               text=True, env=self.env(**env), cwd=self.tmp)
 
     def calls(self, kind):
@@ -1089,7 +1109,9 @@ def test_new_scripts_never_set_meld_and_launch_runs_job_scripts_unchanged():
         assert not re.search(r"(?im)^\s*export[^\n]*meld", src)
     assert not re.search(r"(?i)meld", "\n".join(code_lines("launch.sh")) + "\n".join(code_lines("pull_exports.sh")))
     meld = [ln.strip() for ln in code_lines("status.sh") if re.search(r"(?i)meld", ln)]
-    assert len(meld) == 3 and all("meld_cache" in ln or "MELD_CACHE_REMOTE" in ln for ln in meld), meld
+    # MELD 캐시 폴더가 있는지, E3 평가 산출물 파일(meld_predictions.csv, meld_metrics_by_model.csv)이 몇 개인지만 본다
+    assert len(meld) == 5 and all("meld_cache" in ln or "MELD_CACHE_REMOTE" in ln
+                                  or ln.startswith(("np=$(count_match ", "nm=$(count_match ")) for ln in meld), meld
     launch = "\n".join(code_lines("launch.sh"))
     assert 'bash "${JOB_CMD[@]}" || CODE=$?' in launch and launch.count("job_command") == 1
     assert not re.search(r"\bsleep\b", launch)  # 세션 안에서 버티지 않는다
