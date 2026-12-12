@@ -137,7 +137,7 @@ v2 결과와 `docs/results.md` 7절의 사후 분석을 본 뒤 정했다. 1절�
 ### 14.3 E3-W. WavLM base plus
 - 가중치: Hugging Face `microsoft/wavlm-base-plus`, revision `4c66d4806a428f2e922ccfa1a962776e232d487b`, `pytorch_model.bin` sha256 `3bb273a6ace99408b50cfc81afdbb7ef2de02da2eab0234e18db608ce692fe51`. 사전학습 데이터는 음성 94k 시간이다.
 - 입력: 16 kHz 파형, 앞에서부터 4.5초(최대 72,000 샘플). 모델의 preprocessor 설정(`do_normalize: false`)대로 파형을 정규화하지 않는다. batch 안에서 오른쪽을 0으로 채우고 attention mask를 준다.
-- 모델: CNN 특징 추출기는 고정하고 Transformer 12층을 학습한다. 마지막 층 출력을 실제 프레임만 평균해 h(d = 768)를 만든다. 사전학습 설정의 학습 중 시간 마스킹(mask_time_prob 0.05, 길이 10)과 layerdrop 0.05를 그대로 쓰고 log-mel SpecAugment는 쓰지 않는다.
+- 모델: CNN 특징 추출기는 고정하고 Transformer 12층을 학습한다. CNN의 첫 GroupNorm이 패딩까지 포함해 정규화하므로, CNN 특징 추출은 clip마다 패딩 없이 따로 하고 그 출력을 batch로 모아 Transformer에 attention mask와 함께 넣는다. 이렇게 하면 결과가 batch 구성에 따라 달라지지 않는다. 마지막 층 출력을 실제 프레임만 평균해 h(d = 768)를 만든다. 사전학습 설정의 학습 중 시간 마스킹(mask_time_prob 0.05, 길이 10)과 layerdrop 0.05를 그대로 쓰고 log-mel SpecAugment는 쓰지 않는다.
 - 백본 lr 5e-5.
 
 ### 14.4 E3-T. AST (Audio Spectrogram Transformer)
