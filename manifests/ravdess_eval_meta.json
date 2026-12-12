@@ -1,0 +1,126 @@
+{
+ "note": "scripts/build_ravdess_list.py가 만든 RAVDESS zero-shot 평가 목록의 재현 정보 (docs/design.md 13.2절). 시각과 경로는 넣지 않는다",
+ "inputs_sha256": {
+  "RAVDESS 전체 WAV 목록": "3785a0bad80bd5271329fa96d122525b9552753380b40bede1bbd0de38429771",
+  "rule": "줄 'sha256  RAVDESS/Actor_XX/파일명.wav'(경로 순, 끝 줄바꿈)을 이어 붙인 UTF-8 바이트의 sha256. 평가 목록 clip은 목록의 wav_sha256 열로도 남긴다"
+ },
+ "rules": {
+  "file": "MM-VV-EE-II-SS-RR-AA.wav (modality 03, vocal channel 01, emotion, intensity, statement, repetition, actor)",
+  "emotion_codes": {
+   "01": "neutral",
+   "02": "calm",
+   "03": "happy",
+   "04": "sad",
+   "05": "angry",
+   "06": "fearful",
+   "07": "disgust",
+   "08": "surprised"
+  },
+  "label_map": {
+   "angry": "anger",
+   "disgust": "disgust",
+   "fearful": "fear",
+   "happy": "happiness",
+   "neutral": "neutral",
+   "sad": "sadness"
+  },
+  "excluded_emotions": [
+   "calm",
+   "surprised"
+  ],
+  "label_id": {
+   "anger": 0,
+   "disgust": 1,
+   "fear": 2,
+   "happiness": 3,
+   "neutral": 4,
+   "sadness": 5
+  },
+  "label_source": "의도 감정(파일 이름의 emotion 코드)",
+  "strong_subset": "intensity 02이거나 neutral (neutral은 intensity 01만 있다)",
+  "format": "48000 Hz, 16-bit PCM, 1채널 또는 두 채널이 같은 2채널",
+  "row_order": "actor, clip_id 순",
+  "columns": [
+   "clip_id",
+   "wav_path",
+   "actor",
+   "emotion_code",
+   "ravdess_emotion",
+   "label_id",
+   "intensity",
+   "statement",
+   "repetition",
+   "strong_subset",
+   "channels",
+   "n_samples",
+   "duration_sec",
+   "wav_sha256"
+  ]
+ },
+ "counts": {
+  "files": 1440,
+  "files_by_emotion_code": {
+   "01": 96,
+   "02": 192,
+   "03": 192,
+   "04": 192,
+   "05": 192,
+   "06": 192,
+   "07": 192,
+   "08": 192
+  },
+  "excluded_label_space": 384,
+  "final": 1056,
+  "final_by_class": {
+   "anger": 192,
+   "disgust": 192,
+   "fear": 192,
+   "happiness": 192,
+   "neutral": 96,
+   "sadness": 192
+  },
+  "strong": 576,
+  "strong_by_class": {
+   "anger": 96,
+   "disgust": 96,
+   "fear": 96,
+   "happiness": 96,
+   "neutral": 96,
+   "sadness": 96
+  },
+  "actors": 24,
+  "stereo_files": [
+   "03-01-02-01-01-02-01",
+   "03-01-02-01-02-02-05",
+   "03-01-03-01-02-01-20",
+   "03-01-06-01-01-02-20",
+   "03-01-08-01-02-02-01"
+  ],
+  "stereo_in_final": [
+   "03-01-03-01-02-01-20",
+   "03-01-06-01-01-02-20"
+  ]
+ },
+ "length": {
+  "max_seconds": 4.5,
+  "max_samples_16k": 72000,
+  "n_truncated": 26,
+  "n_truncated_by_class": {
+   "anger": 3,
+   "disgust": 17,
+   "fear": 1,
+   "happiness": 0,
+   "neutral": 0,
+   "sadness": 5
+  },
+  "n_truncated_strong": 24,
+  "seconds_min": 3.069729166666667,
+  "seconds_p50": 3.6703333333333332,
+  "seconds_p90": 4.170833333333333,
+  "seconds_max": 5.2719375,
+  "note": "16 kHz로 바꾼 길이가 max_samples를 넘는 clip은 캐시에서 앞에서부터 max_samples만 쓴다 (CREMA-D, MELD와 같은 규칙). clip을 빼지 않는다"
+ },
+ "outputs_sha256": {
+  "ravdess_eval_list.csv": "bea03ca0e8be18526ad4d3d726040f3c57df490ad036bcbe4207e657e95d6fe7"
+ }
+}
