@@ -131,14 +131,16 @@ def test_config_values_follow_design_and_differ_from_v2_only_where_required():
     assert (c["audio"]["sample_rate"], c["audio"]["max_samples"]) == (16000, 72000)
     assert (m["projection_hidden"], m["projection_dim"]) == (256, 128)
     assert len(E.expected_runs(c)) == 10  # fold 5개 x A, B (seed 하나)
-    changed = {"input", "cache", "model", "augment", "optimizer", "training", "evaluation"}
+    changed = {"input", "cache", "model", "augment", "optimizer", "training", "evaluation", "stage4"}
     assert {k for k in v2 if v2[k] != c[k]} == changed and set(v2) == set(c)
+    # stage4는 운영 값만 (결과에 영향 없음): 한 쌍의 시간 상한 3600초, 쌍 시작 전 여유 공간 하한 4 GiB
+    assert c["stage4"] == {**v2["stage4"], "pair_timeout_seconds": 3600, "min_free_bytes": 4 * 2 ** 30}
     assert {k for k in v2["optimizer"] if v2["optimizer"][k] != o[k]} == {"lr_backbone"}
     assert {k for k in v2["training"] if v2["training"][k] != tr[k]} == {"seeds"}
     assert {k for k in v2["evaluation"] if v2["evaluation"][k] != c["evaluation"][k]} == \
         {"meld_cache_dir", "meld_cache_dir_env"}
     for sec in ("data", "labels", "audio", "features", "normalization", "loss", "sampler", "scheduler", "diagnostics",
-                "runtime", "stage4", "runs"):
+                "runtime", "runs"):
         assert c[sec] == v2[sec], sec
 
 

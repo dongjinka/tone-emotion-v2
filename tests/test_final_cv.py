@@ -426,6 +426,56 @@ def test_low_disk_stops_before_pair(world, monkeypatch):
     assert run(w, fake=fake) == FC.EXIT_STOPPED and fake.calls == [] and failure_records(w) == []
 
 
+def _write_cfg(w, c):
+    w.cfg_path.write_text(yaml.safe_dump(c, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    w.cfg_bytes = w.cfg_path.read_bytes()
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 1.5, "4294967296", None])
+def test_min_free_bytes_must_be_positive_int(world, bad, capsys):
+    """stage4.min_free_bytes가 있는데 양의 정수(bool 아님)가 아니면 아무것도 시작하지 않는다."""
+    w = world
+    c = copy.deepcopy(w.cfg)
+    c["stage4"]["min_free_bytes"] = bad
+    with pytest.raises(FC.StartError):
+        FC.min_free_bytes(c)
+    _write_cfg(w, c)
+    fake = Fake(w)
+    assert run(w, fake=fake) == FC.EXIT_STOPPED and fake.calls == [] and not w.group.exists()
+    assert "stage4.min_free_bytes" in capsys.readouterr().out
+
+
+def test_min_free_bytes_from_config_or_default(world, capsys):
+    """키가 없으면 MIN_FREE_BYTES(2 GiB, v2 값). 있으면 그 값으로 쌍 시작 전 여유 공간을 본다 (MIN_FREE_BYTES는 그대로)."""
+    w = world
+    assert "min_free_bytes" not in w.cfg["stage4"] and FC.min_free_bytes(w.cfg) == FC.MIN_FREE_BYTES == 2 * 2 ** 30
+    assert run(w, "--dry-run") == FC.EXIT_OK and not w.group.exists()  # dry-run은 상태 파일도 쓰지 않는다
+    assert "여유 공간 하한 2.00 GB (stage4.min_free_bytes, 설정에 없어 기본값)" in capsys.readouterr().out
+    c = copy.deepcopy(w.cfg)
+    c["stage4"]["min_free_bytes"] = 2 ** 62
+    _write_cfg(w, c)
+    fake = Fake(w)
+    assert run(w, fake=fake) == FC.EXIT_STOPPED and fake.calls == [] and failure_records(w) == []
+    st = status(w)
+    assert st["config"]["min_free_bytes"] == 2 ** 62 and "stage4.min_free_bytes" in st["invocation"]["stop"]["reason"]
+    c["stage4"]["min_free_bytes"] = 1
+    _write_cfg(w, c)
+    assert run(w, fake=fake) == FC.EXIT_OK and status(w)["config"]["min_free_bytes"] == 1
+
+
+def test_e3_stage4_operational_values():
+    """E3 설정의 운영 값: 한 쌍의 시간 상한 E3-L 1800(v2 값), E3-W 3600, E3-T 7200초, 여유 공간 하한은 E3-W와 E3-T만
+    4 GiB (체크포인트가 크다). v2와 E1 설정은 키가 없어 기본값(2 GiB)이다."""
+    from src.config import load_config
+
+    want = {"v2_p1": (1800, None), "v2_p2": (1800, None), "e1_p1": (1800, None), "e3_l": (1800, None),
+            "e3_w": (3600, 4 * 2 ** 30), "e3_t": (7200, 4 * 2 ** 30)}
+    for name, (timeout, free) in want.items():
+        c = load_config(REPO / "configs" / f"{name}.yaml")
+        assert (c["stage4"]["pair_timeout_seconds"], c["stage4"].get("min_free_bytes")) == (timeout, free), name
+        assert FC.pair_timeout(c) == timeout and FC.min_free_bytes(c) == (free or FC.MIN_FREE_BYTES), name
+
+
 def test_real_run_pair_timeout_from_config(world, monkeypatch):
     """실제 run_pair.main에 잠드는 가짜 학습 명령을 넣는다. 설정의 시간 상한이 넘어가 run_pair가 두 프로세스를 끝낸다."""
     w = world

@@ -7,7 +7,8 @@
 #      pool_time_stride는 뺐다 (마스킹 풀링이 없다).
 #   4. optimizer.lr_backbone 1e-5, training.seeds [2026].
 #   5. evaluation: MELD와 RAVDESS의 AST fbank 캐시 위치.
-#   6. stage4.pair_timeout_seconds 7200 (AST 한 실행이 30분 남짓으로 추정되어 v2의 1800초로는 모자란다. 결과에는 영향이 없다).
+#   6. stage4.pair_timeout_seconds 7200 (AST 한 실행이 30분 남짓으로 추정되어 v2의 1800초로는 모자란다. 결과에는 영향이 없다),
+#      stage4.min_free_bytes 4 GiB (실행 하나의 체크포인트가 약 1.4 GiB라 v2 기본 2 GiB로는 모자란다. 운영 값이다).
 # features와 normalization 절은 log-mel 경로의 값이다. 이 설정에서는 입력 계산에 쓰지 않지만 공통 설정 검사
 # (src/config.py validate)와 Dataset 기반 클래스가 읽으므로 v2 값 그대로 둔다. 전처리 설정 해시(feature_config_sha256)는
 # audio와 ast_fbank 절로 만든다.
@@ -206,6 +207,7 @@ evaluation:                    # 평가 (design.md 8절). 학습 전에 정한 �
 
 stage4:                        # 본 실행 운영 (design.md 10절 단계 4)
   pair_timeout_seconds: 7200   # A와 B 한 쌍의 시간 상한. run_pair.py --timeout-seconds로 넘긴다 (AST라 v2보다 길게)
+  min_free_bytes: 4294967296   # 쌍을 시작하기 전 남아 있어야 하는 공간 4 GiB (체크포인트가 커서 v2 기본 2 GiB보다 크게)
 
 runs:                          # 실행 기록 위치. 실행 폴더는 <dir>/<run group>/fold{f}_seed{s}_{A 또는 B}/
   dir: outputs/runs            # 환경변수가 없을 때 저장소 기준 경로
