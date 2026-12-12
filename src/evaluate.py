@@ -255,20 +255,36 @@ class EvalData:
             self.manifest = load_manifest(cfg, src.manifest_path, src.verify_meta)
             self.folds = {f.fold_id: f for f in load_folds(cfg, self.manifest, src.folds_dir, src.verify_meta)}
             cdir = Path(src.cache_dir) if src.cache_dir is not None else cache_dir(cfg)
-            self.cache = LogMelCache(cdir, cfg, self.manifest.sha256, verify_data=True)
-            self.stats_path = Path(src.stats_path) if src.stats_path is not None \
-                else repo_path(cfg["cache"]["stage1_dir"]) / T.NORM_STATS_FILE
-            self.stats_file_sha256 = sha256_file(self.stats_path)
-            self.stats = {f: load_norm_stats(self.stats_path, f) for f in self.folds}
+            self.ast = (cfg.get("input") or {}).get("kind", "logmel") == "ast_fbank"
+            if self.ast:  # E3-T: AST fbank 캐시와 AudioSet 고정 정규화 (src/input_ast.py)
+                from src import input_ast as IA
+                self.cache = IA.open_eval_cache(cdir, cfg, self.manifest.sha256)
+                self.stats_path, self.stats_file_sha256 = None, None
+                self.stats = IA.fold_norms(cfg, self.folds, self.cache)
+            else:
+                self.cache = LogMelCache(cdir, cfg, self.manifest.sha256, verify_data=True)
+                self.stats_path = Path(src.stats_path) if src.stats_path is not None \
+                    else repo_path(cfg["cache"]["stage1_dir"]) / T.NORM_STATS_FILE
+                self.stats_file_sha256 = sha256_file(self.stats_path)
+                self.stats = {f: load_norm_stats(self.stats_path, f) for f in self.folds}
             check_meld_length(cfg)
             self.meld = load_meld_list(cfg, src.meld_list, src.meld_meta)
             mdir = Path(src.meld_cache_dir) if src.meld_cache_dir is not None else meld_cache_dir(cfg)
-            self.meld_cache = LogMelCache(mdir, cfg, self.meld.sha256, verify_data=True)
+            self.meld_cache = (IA.open_eval_cache(mdir, cfg, self.meld.sha256) if self.ast
+                               else LogMelCache(mdir, cfg, self.meld.sha256, verify_data=True))
         except INPUT_ERRORS as e:
             raise EvalError(f"평가 입력이 규칙과 맞지 않는다. {type(e).__name__}: {e}") from e
         if self.meld_cache.feature_config_sha256 != self.cache.feature_config_sha256:
             raise EvalError("MELD 캐시와 CREMA-D 캐시의 전처리 설정 해시가 다르다")
         self.meld_n_truncated = sum(1 for r in self.meld_cache.rows if r.truncated)
+
+
+def data_classes(data):
+    """(CREMA-D Dataset 클래스, MELD 형식 목록 Dataset 클래스). E3-T(AST fbank)면 src/input_ast.py의 것."""
+    if getattr(data, "ast", False):
+        from src.input_ast import CremaAstDataset, MeldAstDataset
+        return CremaAstDataset, MeldAstDataset
+    return CremaLogMelDataset, MeldLogMelDataset
 
 
 def _first_argmax_epoch(val_rows, metric):
@@ -439,8 +455,9 @@ def predict(cfg_path, group_dir, device_name, num_workers=None, sources=None, re
         del best
         fold, stats = data.folds[f], data.stats[f]
         try:
-            test_ds = CremaLogMelDataset(cfg, fold, "test", data.manifest, data.cache, stats)
-            meld_ds = MeldLogMelDataset(cfg, data.meld, data.meld_cache, stats, f)
+            crema_cls, meld_cls = data_classes(data)
+            test_ds = crema_cls(cfg, fold, "test", data.manifest, data.cache, stats)
+            meld_ds = meld_cls(cfg, data.meld, data.meld_cache, stats, f)
         except INPUT_ERRORS as e:
             raise EvalError(f"{r['name']}: Dataset을 만들 수 없다 ({type(e).__name__}: {e})") from e
         logits, ids = infer(net, test_ds, device, bs, nw)

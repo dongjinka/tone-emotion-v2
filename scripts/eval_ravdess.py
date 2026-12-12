@@ -114,15 +114,24 @@ class RavdessData:
             self.manifest = load_manifest(cfg, src.manifest_path, src.verify_meta)
             self.folds = {f.fold_id: f for f in load_folds(cfg, self.manifest, src.folds_dir, src.verify_meta)}
             cdir = Path(src.cache_dir) if src.cache_dir is not None else cache_dir(cfg)
-            self.cache = LogMelCache(cdir, cfg, self.manifest.sha256, verify_data=True)
-            self.stats_path = Path(src.stats_path) if src.stats_path is not None \
-                else repo_path(cfg["cache"]["stage1_dir"]) / T.NORM_STATS_FILE
-            self.stats_file_sha256 = sha256_file(self.stats_path)
-            self.stats = {f: load_norm_stats(self.stats_path, f) for f in self.folds}
+            self.ast = (cfg.get("input") or {}).get("kind", "logmel") == "ast_fbank"
+            if self.ast:  # E3-T: AST fbank 캐시와 AudioSet 고정 정규화 (src/input_ast.py)
+                from src import input_ast as IA
+                self.cache = IA.open_eval_cache(cdir, cfg, self.manifest.sha256)
+                self.stats_path, self.stats_file_sha256 = None, None
+                self.stats = IA.fold_norms(cfg, self.folds, self.cache)
+            else:
+                self.cache = LogMelCache(cdir, cfg, self.manifest.sha256, verify_data=True)
+                self.stats_path = Path(src.stats_path) if src.stats_path is not None \
+                    else repo_path(cfg["cache"]["stage1_dir"]) / T.NORM_STATS_FILE
+                self.stats_file_sha256 = sha256_file(self.stats_path)
+                self.stats = {f: load_norm_stats(self.stats_path, f) for f in self.folds}
             self.rlist = BL.load_ravdess_list(cfg, src.ravdess_list, src.ravdess_meta)
             self.rmeta_path = Path(src.ravdess_meta) if src.ravdess_meta is not None else repo_path(BL.META_PATH)
-            rdir = Path(src.ravdess_cache_dir) if src.ravdess_cache_dir is not None else BL.ravdess_cache_dir()
-            self.rcache = LogMelCache(rdir, cfg, self.rlist.sha256, verify_data=True)
+            rdir = Path(src.ravdess_cache_dir) if src.ravdess_cache_dir is not None \
+                else (IA.ravdess_cache_dir(cfg) if self.ast else BL.ravdess_cache_dir())
+            self.rcache = (IA.open_eval_cache(rdir, cfg, self.rlist.sha256) if self.ast
+                           else LogMelCache(rdir, cfg, self.rlist.sha256, verify_data=True))
         except E.INPUT_ERRORS as e:
             raise E.EvalError(f"입력이 규칙과 맞지 않는다. {type(e).__name__}: {e}") from e
         if self.rcache.feature_config_sha256 != self.cache.feature_config_sha256:
@@ -134,13 +143,16 @@ class RavdessData:
 
 
 # ---------- 코드 대조 ----------
-def code_state(runs_dir, train_commits, cache_meta):
-    """지금 코드의 커밋과 dirty, 학습 커밋과의 함수 단위 대조. changed가 None이면 git으로 확인하지 못했다."""
+def code_state(runs_dir, train_commits, cache_meta, inference_code=None, feature_code=None):
+    """지금 코드의 커밋과 dirty, 학습 커밋과의 함수 단위 대조. changed가 None이면 git으로 확인하지 못했다.
+    inference_code, feature_code가 None이면 INFERENCE_CODE, build_ravdess_cache.FEATURE_CODE (E3-T는 src/input_ast.py의 값)."""
+    inference_code = INFERENCE_CODE if inference_code is None else inference_code
+    feature_code = BC.FEATURE_CODE if feature_code is None else feature_code
     code = T.resolve_commit(torch.device("cpu"), True, runs_dir)
     out = {"commit": code.get("commit"), "source": code.get("source"), "dirty": code.get("dirty"),
            "n_status_lines": code.get("n_status_lines"), "training_code_commit": list(train_commits),
-           "checked_inference_code": {k: (list(v) if v else "파일 전체") for k, v in INFERENCE_CODE.items()},
-           "checked_feature_code": {k: list(v) for k, v in BC.FEATURE_CODE.items()},
+           "checked_inference_code": {k: (list(v) if v else "파일 전체") for k, v in inference_code.items()},
+           "checked_feature_code": {k: list(v) for k, v in feature_code.items()},
            "rule": "학습 커밋의 소스(git show)와 지금 작업 트리의 INFERENCE_CODE, 캐시 meta의 feature_code_sha256을 함수 단위 "
                    "sha256으로 대조한다. 다른 함수와 파일의 변경은 막지 않는다. null이면 git으로 확인하지 못했다",
            "changed_inference_code": None, "changed_feature_code": None}
@@ -151,10 +163,10 @@ def code_state(runs_dir, train_commits, cache_meta):
     def at_commit(path):
         return T._git("show", f"{c}:{path}")
 
-    ref_inf, ref_feat = BL.code_digests(INFERENCE_CODE, at_commit), BL.code_digests(BC.FEATURE_CODE, at_commit)
+    ref_inf, ref_feat = BL.code_digests(inference_code, at_commit), BL.code_digests(feature_code, at_commit)
     if any(v is None for v in (*ref_inf.values(), *ref_feat.values())):
         return out
-    cur_inf = BL.code_digests(INFERENCE_CODE, BL.worktree_source)
+    cur_inf = BL.code_digests(inference_code, BL.worktree_source)
     cache_feat = cache_meta.get("feature_code_sha256") or {}
 
     def diff(ref, cur):
@@ -266,7 +278,12 @@ def run(cfg_path, group_dir, device_name, sources=None, smoke=False):
     set_cpu_threads(cfg["runtime"]["torch_threads"])
     det = T.set_determinism(cfg)
     data = RavdessData(cfg, sources)
-    code = code_state(group_dir.parent, train_commits, data.rcache.meta)
+    if data.ast:  # E3-T: AST 입력과 모델 함수도 대조한다
+        from src.input_ast import FEATURE_CODE as AST_FEATURE_CODE, INFERENCE_CODE as AST_INFERENCE_CODE
+        code = code_state(group_dir.parent, train_commits, data.rcache.meta, {**INFERENCE_CODE, **AST_INFERENCE_CODE},
+                          AST_FEATURE_CODE)
+    else:
+        code = code_state(group_dir.parent, train_commits, data.rcache.meta)
     changed = (code["changed_inference_code"] or []) + [f"캐시 {x}" for x in code["changed_feature_code"] or []]
     if changed:
         raise E.EvalError(f"학습 커밋 {train_commits[0]}와 소스가 다른 함수가 있다: {changed[:10]}. 학습과 같은 모델, 입력, "
@@ -303,7 +320,7 @@ def run(cfg_path, group_dir, device_name, sources=None, smoke=False):
             raise E.EvalError(f"{name}: best.pt를 모델에 싣지 못했다 ({type(e).__name__}: {e})") from e
         del best
         try:
-            ds = MeldLogMelDataset(cfg, rl, data.rcache, data.stats[f], f)
+            ds = E.data_classes(data)[1](cfg, rl, data.rcache, data.stats[f], f)
         except E.INPUT_ERRORS as e:
             raise E.EvalError(f"{name}: RAVDESS Dataset을 만들 수 없다 ({type(e).__name__}: {e})") from e
         t0 = time.perf_counter()

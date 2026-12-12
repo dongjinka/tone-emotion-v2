@@ -249,6 +249,9 @@ def check_train_config(cfg):
          "diagnostics.val_batches_stream, sampler.rng_stream)은 비지 않은 문자열이고 서로 다르다",
          all(isinstance(s, str) and s for s in streams) and len(set(streams)) == len(streams)),
     ]
+    if inp.get("kind", "logmel") == "ast_fbank":  # E3-T: 채널 복제와 마스킹 풀링 대신 AST 입력과 모델 값을 본다
+        from src.models_ast import train_config_checks
+        checks[:2] = train_config_checks(cfg)
     bad = [name for name, ok in checks if not ok]
     if bad:
         raise RunError(f"학습 루프가 지원하지 않는 설정이다: {bad}")
@@ -409,8 +412,15 @@ def device_info(device):
     return {"type": "cpu", "index": None, "name": platform.processor() or platform.machine()}
 
 
-def pretrained_weights_record():
-    """torch hub 캐시의 사전학습 가중치 파일 sha256. 파일 이름에 든 접두어로 시작하지 않거나 파일이 없으면 RunError."""
+def pretrained_weights_record(cfg=None):
+    """torch hub 캐시의 사전학습 가중치 파일 sha256. 파일 이름에 든 접두어로 시작하지 않거나 파일이 없으면 RunError.
+    설정의 백본이 ast_audioset(E3-T)이면 src/pretrained_hf.py로 고정 파일을 모두 대조한 기록이다."""
+    if cfg is not None and cfg["model"].get("backbone") == "ast_audioset":
+        from src.models_ast import weights_record
+        try:
+            return weights_record()
+        except Exception as e:  # noqa: BLE001  파일이 없거나 고정 값과 다르다
+            raise RunError(f"AST 사전학습 가중치를 확인하지 못했다. {type(e).__name__}: {e}") from e
     name = Path(urlparse(PRETRAINED_WEIGHTS.url).path).name
     m = re.search(r"-([0-9a-f]{6,})\.[A-Za-z0-9]+$", name)
     if not m:
@@ -521,22 +531,31 @@ class Data:
         if cfg["training"]["epochs"] > self.plan.epochs:
             raise RunError(f"batch plan의 epoch {self.plan.epochs}개가 training.epochs {cfg['training']['epochs']}보다 적다")
         cdir = Path(src.cache_dir) if src.cache_dir is not None else cache_dir(cfg)
-        self.cache = _load(f"log-mel 캐시 ({cdir})", LogMelCache, cdir, cfg, self.manifest.sha256, True)
-        self.stats_path = Path(src.stats_path) if src.stats_path is not None \
-            else repo_path(cfg["cache"]["stage1_dir"]) / NORM_STATS_FILE
-        self.stats_file_sha256 = _load(f"정규화 통계 ({self.stats_path})", sha256_file, self.stats_path)
-        self.stats = _load(f"정규화 통계 ({self.stats_path})", load_norm_stats, self.stats_path, fold_id,
-                           also=(KeyError,))
-        self.train_ds = _load("train Dataset", CremaLogMelDataset, cfg, self.fold, "train", self.manifest, self.cache,
+        ast = (cfg.get("input") or {}).get("kind", "logmel") == "ast_fbank"
+        if ast:  # E3-T: AST fbank 캐시, fold 통계 대신 AudioSet 고정 정규화 (src/input_ast.py)
+            from src import input_ast as IA
+            self.cache = _load(f"AST fbank 캐시 ({cdir})", IA.AstFbankCache, cdir, cfg, self.manifest.sha256, True)
+            self.stats_path, self.stats_file_sha256 = None, None
+            self.stats = _load("AST 고정 정규화", IA.fixed_norm, cfg, fold_id, self.cache)
+            dataset_cls = IA.CremaAstDataset
+        else:
+            self.cache = _load(f"log-mel 캐시 ({cdir})", LogMelCache, cdir, cfg, self.manifest.sha256, True)
+            self.stats_path = Path(src.stats_path) if src.stats_path is not None \
+                else repo_path(cfg["cache"]["stage1_dir"]) / NORM_STATS_FILE
+            self.stats_file_sha256 = _load(f"정규화 통계 ({self.stats_path})", sha256_file, self.stats_path)
+            self.stats = _load(f"정규화 통계 ({self.stats_path})", load_norm_stats, self.stats_path, fold_id,
+                               also=(KeyError,))
+            dataset_cls = CremaLogMelDataset
+        self.train_ds = _load("train Dataset", dataset_cls, cfg, self.fold, "train", self.manifest, self.cache,
                               self.stats, None, False, self.soft, also=(ValueError,))
-        self.val_ds = _load("val Dataset", CremaLogMelDataset, cfg, self.fold, "val", self.manifest, self.cache,
+        self.val_ds = _load("val Dataset", dataset_cls, cfg, self.fold, "val", self.manifest, self.cache,
                             self.stats, None, False, self.soft, also=(ValueError,))
         self.train_clip_list_sha256 = clip_list_sha256(self.train_ds.clip_ids)
         self.val_clip_list_sha256 = clip_list_sha256(self.val_ds.clip_ids)
         held = self.manifest.held_out & (set(self.train_ds.clip_ids) | set(self.val_ds.clip_ids))
         if held:  # E1 평가 문장 clip은 학습과 선택에 들어가지 않는다 (Manifest.clips_of가 이미 뺀다. 여기서 한 번 더 본다)
             raise RunError(f"E1 평가 문장 clip {len(held)}개가 train이나 val Dataset에 있다. 학습을 시작하지 않는다")
-        if self.stats.clip_list_sha256 != self.train_clip_list_sha256:
+        if not ast and self.stats.clip_list_sha256 != self.train_clip_list_sha256:
             raise RunError(f"fold {fold_id} 통계의 clip 목록 sha256이 이 fold의 train clip 목록과 다르다")
         self.sampler = _load("batch plan과 train Dataset", PlanBatchSampler, self.plan, self.train_ds, 0)
         # val 진단용 고정 batch (design.md 7절). 만들 수 없으면 None과 이유를 남기고 학습은 이어 간다
@@ -1060,7 +1079,7 @@ def make_run_meta(r, identity, cfg_path, code, weights, init_sha, seeds, det, re
         "identity": identity,
         "config": {"file": str(cfg_path), "sha256": identity["config_sha256"],
                    "feature_config_sha256": identity["feature_config_sha256"],
-                   "channel_mode": cfg["input"]["channel_mode"]},
+                   "channel_mode": cfg["input"].get("channel_mode")},
         "data": {"manifest_sha256": data.manifest.sha256, "fold_file_sha256": data.fold.sha256,
                  "train_clip_list_sha256": data.train_clip_list_sha256,
                  "val_clip_list_sha256": data.val_clip_list_sha256,
@@ -1206,8 +1225,11 @@ def run(args, argv, sources=None):
     pretrained = bool(cfg["model"]["pretrained"]) and not args.no_pretrained
     # 사전학습 가중치 파일은 build_model보다 먼저 확인한다. hub 캐시에 없으면 build_model이 내려받기를 시도하므로
     # 그 전에 RunError(종료 코드 2)로 멈춘다
-    weights = pretrained_weights_record() if pretrained else None
+    weights = pretrained_weights_record(cfg) if pretrained else None
     data = Data(cfg, args.fold, args.seed, plans_dir, device, nw, sources)
+    if data.cache.partial and not smoke and (cfg.get("input") or {}).get("kind") == "ast_fbank":
+        # E3-T에는 캐시 일부를 드러내는 fold 통계가 없으므로 시험용 부분 캐시(--limit)를 여기서 막는다 (smoke만 허용)
+        raise RunError(f"{data.cache.dir}는 시험용 부분 캐시(selection.partial)다. smoke에만 쓴다")
     if smoke and args.smoke_steps > data.plan.steps_per_epoch:
         raise RunError(f"--smoke-steps {args.smoke_steps}가 epoch당 step 수 {data.plan.steps_per_epoch}보다 크다")
 

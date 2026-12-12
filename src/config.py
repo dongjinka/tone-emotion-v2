@@ -44,6 +44,9 @@ def validate(cfg):
     bad = [name for name, ok in checks if not ok]
     if bad:
         raise ValueError(f"설정 값이 서로 맞지 않는다: {bad}")
+    if (cfg.get("input") or {}).get("kind", "logmel") == "ast_fbank":  # E3-T (design.md 14.4절)
+        from src.input_ast import ast_settings
+        ast_settings(cfg)
 
 
 def data_root(cfg):
@@ -107,7 +110,9 @@ def sha256_file(path, chunk=1 << 22):
 
 
 def feature_config(cfg):
-    """캐시 내용을 정하는 설정(audio, features). 경로는 넣지 않는다."""
+    """캐시 내용을 정하는 설정(audio, features). 경로는 넣지 않는다. input.kind가 ast_fbank(E3-T)면 audio와 ast_fbank."""
+    if (cfg.get("input") or {}).get("kind", "logmel") == "ast_fbank":
+        return {"audio": dict(cfg["audio"]), "ast_fbank": dict(cfg["ast_fbank"])}
     return {"audio": dict(cfg["audio"]), "features": dict(cfg["features"])}
 
 

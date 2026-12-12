@@ -152,7 +152,11 @@ class ModelB(ModelA):
 
 def build_model(model_type, cfg, seed, pretrained=None):
     """model_type 'A' 또는 'B'. cfg는 설정 전체 (model 절과 input.channel_mode를 읽는다).
-    pretrained를 주면 설정 값을 덮어 쓴다 (smoke와 테스트는 False)."""
+    pretrained를 주면 설정 값을 덮어 쓴다 (smoke와 테스트는 False). model.backbone이 ast_audioset이면 E3-T의 AST 모델
+    (src/models_ast.py)이다."""
+    if cfg["model"].get("backbone") == "ast_audioset":
+        from src.models_ast import build_ast_model
+        return build_ast_model(model_type, cfg, seed, pretrained)
     if model_type == "A":
         return ModelA(cfg, seed, pretrained)
     if model_type == "B":
