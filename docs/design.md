@@ -98,6 +98,7 @@
 | 2026-12-12 | 하위 화자 지표의 클래스 규칙 명시 | 정답 감정이 6개가 아닌 화자 20명의 상한 왜곡을 막기 위해. test 예측 전 사용자 결정 |
 | 2026-12-12 | 화자 ID probe 진단 추가 (7절) | SAC가 특징의 화자 정보를 줄였는지 해석하기 위해. P1 결과를 보기 전 사용자 결정 |
 | 2026-12-12 | 13절 E1, E2 추가 | v2 결과 사후 분석에서 데이터 품질과 화자 불이익의 크기를 가려내기 위해. 결과를 본 뒤 정한 탐색 실험이며 사용자 결정 |
+| 2026-12-13 | 14절 E3 추가 (백본 2개와 발화 단위 음량 정규화) | `docs/results.md` 9절 사후 진단에서 백본과 녹음 조건(절대 음량)이 점수 수준의 미측정 요인으로 남아서. 결과를 본 뒤 정한 탐색 실험이며 사용자 결정. 값은 실행 전에 이 절에 고정한다 |
 
 ## 13. 추가 실험 E1, E2 (v2 결과를 본 뒤 설계, 탐색으로 보고)
 v2 결과와 `docs/results.md` 7절의 사후 분석을 본 뒤 정했다. 1절의 판정을 바꾸지 않고, 두 실험의 결과는 탐색으로 보고한다. 아래 정의는 두 실험의 결과가 나오기 전에 고정했다. 값을 결과를 보고 바꾸지 않는다.
@@ -117,3 +118,39 @@ v2 결과와 `docs/results.md` 7절의 사후 분석을 본 뒤 정했다. 1절�
 - 모델: v2 본 실행의 best 체크포인트 60개(P1, P2 x A, B x fold 5개 x seed 3개)를 그대로 쓴다. 다시 학습하지 않는다.
 - 지표: 8절의 MELD와 같은 방식(15개 모델을 각각 적용한 Macro-F1, seed 평균, B−A)이고 bootstrap 단위는 배우(10,000회, seed 2026)다. P1이 중심이고 P2는 보조다. 보조로 강한 강도(intensity 02) clip과 neutral만 쓴 부분집합도 낸다.
 - RAVDESS로는 아무것도 고르지 않는다.
+
+## 14. 추가 실험 E3 (v2, E1, E2 결과를 본 뒤 설계, 탐색으로 보고)
+`docs/results.md` 9절의 사후 진단을 본 뒤 정했다. 1절의 판정을 바꾸지 않고, 세 실험의 결과는 모두 탐색으로 보고한다. 좋게 나온 실험만 고르지 않는다. 아래 값은 실행 전에 고정했고 val, test, MELD, RAVDESS 결과를 보고 바꾸지 않는다.
+
+### 14.1 질문
+- 백본의 사전학습 데이터가 음성에 가까울수록(이미지 ResNet18, 일반 오디오 AST, 음성 WavLM) CREMA-D 점수와 다른 코퍼스로의 전이가 좋아지는가.
+- 더 강한 백본이나 음량 정규화를 써도 B와 A의 차이는 여전히 작은가. 연구 질문(1절)은 그대로이고 A와 B는 같은 백본과 입력을 쓴다.
+- 절대 음량을 없앤 입력(발화 단위 음량 정규화)이 RAVDESS와 MELD로의 전이를 바꾸는가.
+
+### 14.2 공통 (세 실험 모두)
+- 데이터, fold, soft label, batch plan, sampler, 손실(soft CE, B는 λ 0.1, τ 0.1 SAC), 체크포인트 규칙(6절)은 v2와 같다.
+- seed는 2026 하나, fold 5개, A와 B. 실험마다 10회. FP32.
+- optimizer AdamW, weight decay 1e-4, 분류 헤드와 projection head lr 1e-3, 일정은 5절의 warmup 2 epoch 뒤 cosine, epoch 20. 백본 lr은 실험마다 아래 값이다.
+- 분류 헤드는 Linear(d, 6), B의 projection head는 Linear(d, 256), ReLU, Linear(256, 128), L2 정규화. d는 백본 출력 차원이다.
+- 평가: CREMA-D OOF Macro-F1(VoiceVote 정답), B−A와 화자 bootstrap 95% CI(10,000회, seed 2026), 8절과 13.2절 방식의 MELD와 RAVDESS zero-shot Macro-F1(A, B, B−A). 비교 기준은 v2 P1의 seed 2026 실행이다. 백본끼리의 차이는 seed 하나라 기술 통계로만 적는다.
+
+### 14.3 E3-W. WavLM base plus
+- 가중치: Hugging Face `microsoft/wavlm-base-plus`, revision `4c66d4806a428f2e922ccfa1a962776e232d487b`, `pytorch_model.bin` sha256 `3bb273a6ace99408b50cfc81afdbb7ef2de02da2eab0234e18db608ce692fe51`. 사전학습 데이터는 음성 94k 시간이다.
+- 입력: 16 kHz 파형, 앞에서부터 4.5초(최대 72,000 샘플). 모델의 preprocessor 설정(`do_normalize: false`)대로 파형을 정규화하지 않는다. batch 안에서 오른쪽을 0으로 채우고 attention mask를 준다.
+- 모델: CNN 특징 추출기는 고정하고 Transformer 12층을 학습한다. 마지막 층 출력을 실제 프레임만 평균해 h(d = 768)를 만든다. 사전학습 설정의 학습 중 시간 마스킹(mask_time_prob 0.05, 길이 10)과 layerdrop 0.05를 그대로 쓰고 log-mel SpecAugment는 쓰지 않는다.
+- 백본 lr 5e-5.
+
+### 14.4 E3-T. AST (Audio Spectrogram Transformer)
+- 가중치: Hugging Face `MIT/ast-finetuned-audioset-10-10-0.4593`, revision `f826b80d28226b62986cc218e5cec390b1096902`, `model.safetensors` sha256 `ae0c1e2ad4e1381d851fa9bf298ba13ebc9c5a914cdee2dbe427a6583869924d`. ImageNet ViT(DeiT)에서 출발해 AudioSet으로 학습한 모델이다. AudioSet 분류 헤드는 버린다.
+- 입력: 모델의 preprocessor 설정대로 Kaldi 방식 fbank 128 bin(창 25 ms, 이동 10 ms)을 앞에서부터 4.5초 파형에서 만들고, 512 프레임까지 0으로 채운 뒤 평균 −4.2677393, 표준편차 4.5689974로 (x − 평균) / (2 x 표준편차) 정규화한다. 512 프레임은 원 논문 코드의 ESC-50 설정 길이다.
+- 위치 임베딩: 사전학습 길이(1,024 프레임, 시간 패치 101개)를 원 논문 코드와 같이 시간 축 가운데에서 잘라 512 프레임(시간 패치 50개)에 맞춘다.
+- 모델: 12층 전체를 학습한다. h(d = 768)는 cls와 distillation 토큰 출력의 평균이다.
+- 증강: 5절의 SpecAugment를 정규화한 fbank의 실제 프레임 구간에 같은 값으로 쓴다.
+- 백본 lr 1e-5 (원 논문 코드의 ESC-50 설정).
+- GPU 메모리가 모자라면 gradient checkpointing을 켠다. 계산 결과는 바뀌지 않는다.
+
+### 14.5 E3-L. 발화 단위 음량 정규화 (ResNet18 P1)
+- v2 P1과 같고 입력 정규화만 다르다. 각 clip의 log-mel 실제 프레임에서 바닥값(−100 dB)이 아닌 bin만으로 평균 m을 구하고, 실제 프레임의 모든 bin에서 m을 빼 절대 음량을 없앤다. 그다음 fold train clip의 이 값으로 다시 계산한 전역 평균과 표준편차로 3절과 같이 정규화한다. 바닥값이 아닌 bin이 하나도 없는 clip은 m = 0으로 둔다.
+- MELD와 RAVDESS에도 같은 규칙을 쓴다.
+- 이 정규화를 쓰면 음량 증강은 효과가 없어 넣지 않는다. 잡음 증강은 캐시가 log-mel뿐이고 잡음 코퍼스가 없어 넣지 않는다.
+
