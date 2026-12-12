@@ -153,6 +153,9 @@ class ModelB(ModelA):
 def build_model(model_type, cfg, seed, pretrained=None):
     """model_type 'A' 또는 'B'. cfg는 설정 전체 (model 절과 input.channel_mode를 읽는다).
     pretrained를 주면 설정 값을 덮어 쓴다 (smoke와 테스트는 False)."""
+    if cfg["model"]["backbone"] == "wavlm_base_plus":  # E3-W (docs/design.md 14.3절, src/models_wavlm.py)
+        from src.models_wavlm import build_wavlm_model
+        return build_wavlm_model(model_type, cfg, seed, pretrained)
     if model_type == "A":
         return ModelA(cfg, seed, pretrained)
     if model_type == "B":
