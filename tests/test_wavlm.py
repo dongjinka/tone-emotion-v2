@@ -60,6 +60,7 @@ def _load_script(name):
 VC = E.final_cv_tools().VC
 ER = _load_script("eval_ravdess")
 BW = _load_script("build_wave_cache")
+PF = _load_script("preflight")
 
 
 def tiny_hf_config(**kw):
@@ -131,14 +132,16 @@ def test_config_values_follow_design_and_differ_from_v2_only_where_required():
     assert (c["audio"]["sample_rate"], c["audio"]["max_samples"]) == (16000, 72000)
     assert (m["projection_hidden"], m["projection_dim"]) == (256, 128)
     assert len(E.expected_runs(c)) == 10  # fold 5개 x A, B (seed 하나)
-    changed = {"input", "cache", "model", "augment", "optimizer", "training", "evaluation"}
+    changed = {"input", "cache", "model", "augment", "optimizer", "training", "evaluation", "stage4"}
     assert {k for k in v2 if v2[k] != c[k]} == changed and set(v2) == set(c)
+    # stage4는 운영 값만 (결과에 영향 없음): 한 쌍의 시간 상한 3600초, 쌍 시작 전 여유 공간 하한 4 GiB
+    assert c["stage4"] == {**v2["stage4"], "pair_timeout_seconds": 3600, "min_free_bytes": 4 * 2 ** 30}
     assert {k for k in v2["optimizer"] if v2["optimizer"][k] != o[k]} == {"lr_backbone"}
     assert {k for k in v2["training"] if v2["training"][k] != tr[k]} == {"seeds"}
     assert {k for k in v2["evaluation"] if v2["evaluation"][k] != c["evaluation"][k]} == \
         {"meld_cache_dir", "meld_cache_dir_env"}
     for sec in ("data", "labels", "audio", "features", "normalization", "loss", "sampler", "scheduler", "diagnostics",
-                "runtime", "stage4", "runs"):
+                "runtime", "runs"):
         assert c[sec] == v2[sec], sec
 
 
@@ -681,3 +684,54 @@ def test_real_pretrained_ab_identical_init():
     b = build_model("B", c, SEED)
     assert a.pretrained and T.init_hashes(a, "A")["backbone_classifier"] == T.init_hashes(b, "B")["backbone_classifier"]
     assert sum(p.numel() for p in a.parameters() if not p.requires_grad) == 4200448
+
+
+# ---------- preflight (원격 실행 전 점검, E3-W) ----------
+def _preflight(w, tmp_path, cache_dir=None, **model):
+    c = yaml.safe_load(w.cfg_path.read_text(encoding="utf-8"))
+    c["sampler"]["batch_plans_dir"] = str(w.plans)
+    c["model"].update(model)
+    path = tmp_path / f"pf_{len(list(tmp_path.glob('pf_*.yaml')))}.yaml"
+    path.write_text(yaml.safe_dump(c, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    out = tmp_path / f"{path.stem}.json"
+    code = PF.main(["--config", str(path), "--runs-dir", str(tmp_path / "runs"), "--out", str(out)],
+                   sources=w.train_sources(cache_dir), plan_runner=lambda cp, seeds: (0, "PASS\n"))
+    res = json.loads(out.read_text(encoding="utf-8"))
+    return code, {x["id"]: x for x in res["items"]}
+
+
+def test_preflight_wave_cache_and_hf_weights(ww, tmp_path, monkeypatch):
+    """preflight는 파형 캐시를 학습과 같은 클래스로 열어 sha256과 fold별 train Dataset을 보고, 시험용 부분 캐시를 거부한다.
+    WavLM 가중치는 HF_WEIGHTS_DIR에서 확인하고 없으면 경로를 알려 주고 fail이다 (내려받지 않는다)."""
+    fake_commit(monkeypatch)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 0)
+    code, items = _preflight(ww, tmp_path, pretrained=False)
+    assert items["cache"]["status"] == "pass" and items["weights"]["status"] == "skip"
+    v = items["cache"]["values"]
+    assert v["input_kind"] == "waveform" and v["cache_dir_env"] == "CREMA_WAVE_CACHE_DIR" and v["partial"] is False
+    assert v["cache_data_sha256"] == json.loads((ww.wave_dir / "meta.json").read_text(encoding="utf-8"))["data_sha256"]
+    assert items["batch_plans"]["status"] == "pass" and code == PF.EXIT_OK
+
+    part = tmp_path / "wave_partial"
+    ids = ww.w.manifest.clip_ids
+    write_wave_cache(part, ww.cfg, ww.w.manifest.sha256, [(cid, ww.ys[cid]) for cid in ids], partial=True)
+    code, items = _preflight(ww, tmp_path, cache_dir=part, pretrained=False)
+    assert code == PF.EXIT_FAIL and items["cache"]["status"] == "fail" and "부분 캐시" in items["cache"]["detail"]
+    few = tmp_path / "wave_few"
+    write_wave_cache(few, ww.cfg, ww.w.manifest.sha256, [(cid, ww.ys[cid]) for cid in ids[:-1]])
+    code, items = _preflight(ww, tmp_path, cache_dir=few, pretrained=False)
+    assert code == PF.EXIT_FAIL and items["cache"]["status"] == "fail"
+
+    empty = tmp_path / "hf_empty"
+    empty.mkdir()
+    monkeypatch.setenv("HF_WEIGHTS_DIR", str(empty))
+    code, items = _preflight(ww, tmp_path, pretrained=True)
+    assert code == PF.EXIT_FAIL and items["weights"]["status"] == "fail"
+    assert str(empty / "wavlm_base_plus") in items["weights"]["detail"] and "내려받지 않는다" in items["weights"]["detail"]
+    assert items["weights"]["values"]["weights_dir_env_set"] is True
+    rec = {"key": "wavlm_base_plus", "dir": str(empty / "wavlm_base_plus"), "sha256": "a" * 64,
+           "files": {"model.safetensors": {"size": 1, "sha256": "a" * 64}}}
+    monkeypatch.setattr(T, "backbone_weights_record", lambda cfg: rec)
+    code, items = _preflight(ww, tmp_path, pretrained=True)
+    assert items["weights"]["status"] == "pass" and code == PF.EXIT_OK

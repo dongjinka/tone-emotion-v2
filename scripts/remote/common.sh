@@ -1,15 +1,18 @@
 # 원격 실행(vast.ai) 공통 값과 함수. 다른 스크립트가 source한다 (직접 실행하지 않는다).
 #
 # 어디서: Mac 쪽 스크립트(push_code.sh, push_inputs.sh, push_meld.sh, fetch_results.sh, status.sh, pull_exports.sh)와 인스턴스
-#   쪽 스크립트(setup.sh, launch.sh, pilot.sh, final_cv.sh, evaluate.sh, 추가 실험 scripts/e1/remote_e1.sh)가 함께 쓴다. Mac
-#   쪽에서 쓰는 함수와 원격으로 보내는
-#   함수(declare -f)는 macOS의 bash 3.2에서도 돌게 쓴다.
+#   쪽 스크립트(setup.sh, launch.sh, pilot.sh, final_cv.sh, evaluate.sh, 추가 실험 scripts/e1/remote_e1.sh,
+#   scripts/e3/train_e3.sh, scripts/e3/eval_e3.sh)와 Mac 쪽 scripts/e3/push_e3_eval.sh가 함께 쓴다. Mac 쪽에서 쓰는 함수와
+#   원격으로 보내는 함수(declare -f)는 macOS의 bash 3.2에서도 돌게 쓴다.
 # 값: 경로, 이미지, 도구 버전, 내려받을 주소, 조건별 설정 파일과 run group은 모두 이 파일에 둔다. 입력 파일의 sha256은
 #   inputs.sha256에 있다 (v1 캐시 그대로. tests/test_remote_scripts.py가 통계 파일, MELD 목록 meta와 맞는지 확인한다).
+#   E3(design.md 14절)에 새로 올리는 캐시의 sha256은 inputs_e3.sha256에 있다 (같은 테스트가 캐시 meta.json, 고정 목록과
+#   맞는지 확인한다). 두 목록은 접두어가 겹치지 않고 expected_lines가 함께 읽는다.
 # 기준: docs/design.md 5절(학습), 9절(누수 방지), 10절(단계와 관문). 설계 값(설정 파일)은 바꾸지 않는다.
 
 REMOTE_SCRIPTS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 INPUTS_SHA256_FILE=$REMOTE_SCRIPTS_DIR/inputs.sha256
+INPUTS_E3_SHA256_FILE=$REMOTE_SCRIPTS_DIR/inputs_e3.sha256
 
 # ---------- 인스턴스 경로 (모두 저장소 밖) ----------
 WS=/workspace
@@ -30,7 +33,8 @@ PROC_DIR=/proc                               # 돌고 있는 프로세스를 읽
 
 # ---------- 작업 실행과 상태 (launch.sh, status.sh, pull_exports.sh) ----------
 JOBS="pilot final_p1 final_p2 evaluate"      # launch.sh가 tmux에서 돌리는 작업 (스크립트와 인자는 job_command)
-EXTRA_JOBS="e1"                              # 추가 실험 작업 (design.md 13절). 스크립트는 scripts/e1/에 있다 (job_command)
+EXTRA_JOBS="e1 e3_l e3_w e3_t eval_e3_l eval_e3_w eval_e3_t"  # 추가 실험 작업 (design.md 13절 E1, 14절 E3). 스크립트는
+                                             # scripts/e1/, scripts/e3/에 있다 (job_command)
 JOB_SESSION_PREFIX=tone_                     # tmux 세션 이름 tone_<작업>
 JOB_STATE_FORMAT=tone_emotion_remote_job_v1  # 작업 상태 파일 /workspace/logs/job_<작업>_<UTC>.json의 형식
 EXIT_REMOTE_UNKNOWN=75                       # status.sh, pull_exports.sh: ssh가 실패해 원격 상태를 읽지 못했다 (원격 작업과 무관)
@@ -74,6 +78,18 @@ PYTEST_TIMEOUT_OPT=faulthandler_timeout=300
 E1_CONFIG=configs/e1_p1.yaml                 # 설정을 읽는 모든 Python 단계에 --config로 준다
 E1_RUN_GROUP=e1_p1                           # RUNS_DIR(/workspace/runs) 아래 run group
 E1_GATE=$LOG_DIR/e1_p1_gate.json             # 15회가 모두 complete로 끝났을 때만 한 번 쓰는 게이트 파일 (condition e1)
+# 추가 실험 E3 (design.md 14절): 실험 셋을 한 인스턴스에서 차례로 돌린다 (권장 순서 e3_l, e3_w, e3_t. 설계상 순서가 없어
+# 강제하지 않는다). 실험마다 5쌍(fold 0~4 x seed 2026, A는 cuda:0, B는 cuda:1)을 run_final_cv.py로 돌린다
+# (scripts/e3/train_e3.sh, 작업 이름은 실험 이름). run group은 실험 이름, 게이트 파일은 /workspace/logs/<실험>_gate.json
+# (condition은 실험 이름). 평가 작업 eval_<실험>(scripts/e3/eval_e3.sh)은 그 실험의 게이트를 통과한 뒤에만 돈다.
+# 평가 캐시(MELD, RAVDESS)는 Mac에서 scripts/e3/push_e3_eval.sh가 그 실험의 게이트를 확인한 뒤에만 올린다. 평가 캐시가
+# 인스턴스에 하나라도 있으면 E3 학습은 시작하지 않는다 (require_no_eval_inputs). 그래서 세 실험을 모두 학습한 뒤 올린다.
+# 실험마다 값은 e3_inputs에 있다
+E3_EXPERIMENTS="e3_l e3_w e3_t"
+E3_EVAL_JOB_PREFIX=eval_                     # 평가 작업 이름 eval_<실험>
+# 학습 중에 /workspace/inputs 아래 있으면 안 되는 평가 캐시 폴더와 셸에 있으면 안 되는 그 위치 환경변수 (MELD, RAVDESS)
+E3_EVAL_PREFIXES="meld_logmel ravdess_logmel meld_wave ravdess_wave meld_ast_fbank ravdess_ast_fbank"
+E3_EVAL_ENVS="MELD_LOGMEL_CACHE_DIR RAVDESS_LOGMEL_CACHE_DIR MELD_WAVE_CACHE_DIR RAVDESS_WAVE_CACHE_DIR MELD_AST_FBANK_CACHE_DIR RAVDESS_AST_FBANK_CACHE_DIR"
 
 # ---------- 공통 함수 ----------
 say() { printf '[%s] %s\n' "${SCRIPT_NAME:-remote}" "$*"; }
@@ -95,17 +111,19 @@ sha256_of() {  # 파일 하나의 sha256
   $(sha256_tool) "$1" | awk '{print $1}'
 }
 
-expected_lines() {  # expected_lines 접두어 -> inputs.sha256에서 그 접두어 아래 줄 ("hash  이름", 접두어는 뗀다)
-  awk -v p="$1/" 'index($2, p) == 1 { print $1 "  " substr($2, length(p) + 1) }' "$INPUTS_SHA256_FILE"
+expected_lines() {  # expected_lines 접두어 -> inputs.sha256과 inputs_e3.sha256에서 그 접두어 아래 줄 ("hash  이름",
+  # 접두어는 뗀다)
+  awk -v p="$1/" 'index($2, p) == 1 { print $1 "  " substr($2, length(p) + 1) }' "$INPUTS_SHA256_FILE" "$INPUTS_E3_SHA256_FILE"
 }
 
-check_dir_sha() {  # check_dir_sha 폴더 접두어: 폴더의 파일을 inputs.sha256의 그 접두어 줄과 대조한다. 다르면 die
+check_dir_sha() {  # check_dir_sha 폴더 접두어: 폴더의 파일을 sha256 목록(inputs.sha256, inputs_e3.sha256)의 그 접두어 줄과
+  # 대조한다. 다르면 die
   local dir=$1 prefix=$2 lines
   lines=$(expected_lines "$prefix")
-  [ -n "$lines" ] || die "inputs.sha256에 $prefix/ 줄이 없다"
+  [ -n "$lines" ] || die "inputs.sha256과 inputs_e3.sha256에 $prefix/ 줄이 없다"
   [ -d "$dir" ] || die "${dir}가 없다"
   say "sha256 대조: $dir ($prefix/, $(printf '%s\n' "$lines" | grep -c .)개)"
-  (cd "$dir" && printf '%s\n' "$lines" | $(sha256_tool) -c -) || die "${dir}의 sha256이 inputs.sha256($prefix/)과 다르다"
+  (cd "$dir" && printf '%s\n' "$lines" | $(sha256_tool) -c -) || die "${dir}의 sha256이 sha256 목록($prefix/)과 다르다"
 }
 
 # ---------- Mac 쪽: ssh 대상 ----------
@@ -242,8 +260,41 @@ job_command() {  # job_command 작업: launch.sh가 tmux 안에서 bash로 돌�
     final_p2) JOB_CMD=(scripts/remote/final_cv.sh p2) ;;
     evaluate) JOB_CMD=(scripts/remote/evaluate.sh) ;;
     e1) JOB_CMD=(scripts/e1/remote_e1.sh) ;;
+    e3_l|e3_w|e3_t) JOB_CMD=(scripts/e3/train_e3.sh "$1") ;;
+    eval_e3_l|eval_e3_w|eval_e3_t) JOB_CMD=(scripts/e3/eval_e3.sh "${1#"$E3_EVAL_JOB_PREFIX"}") ;;
     *) return 1 ;;
   esac
+}
+
+e3_inputs() {  # e3_inputs 실험: 그 실험의 값을 E3_* 변수에 둔다 (export하지 않는다). 모르는 실험이면 1
+  # E3_CONFIG 설정 파일, E3_GATE 게이트 파일, E3_TRAIN_PREFIX와 E3_TRAIN_ENV 학습 캐시 폴더(/workspace/inputs/<접두어>)와
+  # 그 위치 환경변수(설정 cache.dir_env), E3_MELD_PREFIX와 E3_MELD_ENV, E3_RAVDESS_PREFIX와 E3_RAVDESS_ENV 평가 캐시
+  # (평가 하위 프로세스에만 준다). 디스크 어림(운영 값, MiB): E3_RUN_MIB 실행 폴더 하나(last.pt, best.pt, 기록),
+  # E3_EXPORT_MIB 한 쌍의 내보내기 zip(best.pt 둘과 기록), E3_EVAL_INPUT_MIB 나중에 올릴 평가 캐시, E3_MIN_FREE_MIB 설정의
+  # stage4.min_free_bytes (없으면 run_final_cv.py의 기본 2 GiB)
+  case "$1" in
+    e3_l)  # log-mel 발화 평균 레벨 정규화. v2 캐시를 그대로 쓴다 (ResNet18: last.pt 약 128 MB, best.pt 약 43 MB)
+      E3_TRAIN_PREFIX=logmel E3_TRAIN_ENV=LOGMEL_CACHE_DIR
+      E3_MELD_PREFIX=meld_logmel E3_MELD_ENV=MELD_LOGMEL_CACHE_DIR
+      E3_RAVDESS_PREFIX=ravdess_logmel E3_RAVDESS_ENV=RAVDESS_LOGMEL_CACHE_DIR
+      E3_RUN_MIB=200 E3_EXPORT_MIB=100 E3_EVAL_INPUT_MIB=510 E3_MIN_FREE_MIB=2048
+      ;;
+    e3_w)  # WavLM base plus (약 9천4백만 개 가중치: best.pt 약 360 MiB, last.pt 약 1.05 GiB)
+      E3_TRAIN_PREFIX=crema_wave E3_TRAIN_ENV=CREMA_WAVE_CACHE_DIR
+      E3_MELD_PREFIX=meld_wave E3_MELD_ENV=MELD_WAVE_CACHE_DIR
+      E3_RAVDESS_PREFIX=ravdess_wave E3_RAVDESS_ENV=RAVDESS_WAVE_CACHE_DIR
+      E3_RUN_MIB=1500 E3_EXPORT_MIB=800 E3_EVAL_INPUT_MIB=320 E3_MIN_FREE_MIB=4096
+      ;;
+    e3_t)  # AST AudioSet (약 8천6백만 개 가중치: best.pt 약 330 MiB, last.pt 약 1 GiB)
+      E3_TRAIN_PREFIX=ast_fbank E3_TRAIN_ENV=AST_FBANK_CACHE_DIR
+      E3_MELD_PREFIX=meld_ast_fbank E3_MELD_ENV=MELD_AST_FBANK_CACHE_DIR
+      E3_RAVDESS_PREFIX=ravdess_ast_fbank E3_RAVDESS_ENV=RAVDESS_AST_FBANK_CACHE_DIR
+      E3_RUN_MIB=1500 E3_EXPORT_MIB=800 E3_EVAL_INPUT_MIB=520 E3_MIN_FREE_MIB=4096
+      ;;
+    *) return 1 ;;
+  esac
+  E3_CONFIG=configs/$1.yaml
+  E3_GATE=$LOG_DIR/$1_gate.json
 }
 
 # ---------- 게이트 파일 (final_cv.sh가 조건마다 쓰고 push_meld.sh, evaluate.sh, final_cv.sh p2가 읽는다) ----------
@@ -280,7 +331,70 @@ gate_check() {  # gate_check 파이썬명령 조건 [커밋] < 게이트 JSON: �
   $py -c "$GATE_CHECK_PY" "$GATE_FORMAT" "$@"
 }
 
+# 본 실행 게이트 판정 (final_cv.sh 단계 5, scripts/e3/train_e3.sh 단계 5). 인자: 상태 파일, run_final_cv 종료 코드, 커밋,
+# 시도 기록 파일, 게이트 파일, 형식, 로그 파일, --require-record 값, 조건, 설정 파일, run group, 근거 (rule 문장에 넣는다).
+# 이번 시도의 판정을 시도 기록에 새로 쓰고, 통과일 때만 게이트 파일을 한 번 쓴다 (둘 다 덮어쓰지 않는다)
+FINAL_GATE_PY=$(cat <<'PY'
+import hashlib, json, sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+status_path, code, commit, attempt_path, gate_path, fmt, log_file, required, cond, config, group, basis = sys.argv[1:13]
+code = int(code)
+status = json.loads(Path(status_path).read_text(encoding="utf-8")) if Path(status_path).is_file() else {}
+inv = status.get("invocation") or {}
+check = (status.get("environment") or {}).get("check") or {}
+print(f"상태 파일 {status_path}")
+print("  쌍별 상태: " + ", ".join(f"{k} {v}" for k, v in (status.get("counts") or {}).items() if v))
+print(f"  all_complete {status.get('all_complete')}, 종료 코드 {inv.get('exit_code')}, 한 쌍의 시간 상한 "
+      f"{(status.get('config') or {}).get('pair_timeout_seconds')}초 (설정)")
+print(f"  환경 대조: {'모두 같다' if check.get('ok') else '다르다'}")
+for line in check.get("problems") or []:
+    print(f"    - {line}")
+if inv.get("stop"):
+    s = inv["stop"]
+    print(f"  멈춘 이유: {s.get('reason')} (쌍 {s.get('pair')}) {s.get('detail') or ''}")
+passed = (code == 0 and status.get("all_complete") is True and inv.get("exit_code") == 0
+          and inv.get("dry_run") is False and inv.get("required_records") == [required])
+obj = {"format": fmt, "condition": cond, "config": config, "run_group": group, "passed": passed, "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+       "commit": commit, "run_final_cv_exit_code": code, "all_complete": status.get("all_complete"),
+       "invocation_exit_code": inv.get("exit_code"), "dry_run": inv.get("dry_run"),
+       "required_records": inv.get("required_records"), "counts": status.get("counts"),
+       "environment_values": check.get("values"), "status_file": status_path,
+       "status_sha256": hashlib.sha256(Path(status_path).read_bytes()).hexdigest() if Path(status_path).is_file() else None,
+       "log_file": log_file,
+       "rule": "run_final_cv 종료 코드 0, 상태 파일 all_complete true, 그 실행의 종료 코드 0, dry-run 아님, 그리고 그 "
+               f"실행이 --require-record {required}로 돌았다 ({basis}). 통과일 때만 게이트 파일을 한 번 쓴다"}
+data = json.dumps(obj, ensure_ascii=False, indent=1) + "\n"
+with open(attempt_path, "x", encoding="utf-8") as fp:
+    fp.write(data)
+print(f"이번 시도의 판정 {attempt_path}: {'통과' if passed else '통과 아님'}")
+if not passed:
+    sys.exit(1)
+with open(gate_path, "x", encoding="utf-8") as fp:
+    fp.write(data)
+print(f"게이트 파일 {gate_path}")
+PY
+)
+
+write_final_gate() {  # write_final_gate 인자 12개 (FINAL_GATE_PY와 같은 순서): 판정하고 통과면 게이트 파일을 쓴다. 통과가 아니면 1.
+  # use_uv 뒤에 부른다
+  [ "$#" -eq 12 ] || die "write_final_gate의 인자가 12개가 아니다 ($#개)"
+  uv run --frozen python -c "$FINAL_GATE_PY" "$@"
+}
+
 # ---------- 인스턴스 쪽 ----------
+require_no_eval_inputs() {  # E3 학습용: 평가 캐시 폴더(MELD, RAVDESS, 세 입력 종류 모두)가 /workspace/inputs에 없고 그 위치
+  # 환경변수가 셸에 없어야 한다 (학습은 평가 데이터를 읽지 않는다. design.md 9절)
+  local p n
+  for p in $E3_EVAL_PREFIXES; do
+    [ ! -e "$INPUTS_DIR/$p" ] || die "${INPUTS_DIR}/${p}가 있다. 평가 캐시는 E3 학습을 모두 끝내고 게이트를 통과한 뒤에만 올린다 (design.md 9절). 학습을 시작하지 않는다"
+  done
+  for n in $E3_EVAL_ENVS; do
+    [ -z "${!n+x}" ] || die "환경변수 ${n}가 있다. 학습 셸에서는 빼고 실행한다"
+  done
+}
+
 require_no_meld() {  # 학습 스크립트용: MELD 캐시 폴더가 없고 MELD 캐시 환경변수가 없어야 한다 (학습은 MELD를 읽지 않는다)
   [ ! -e "$MELD_CACHE_REMOTE" ] || die "${MELD_CACHE_REMOTE}가 있다. MELD 캐시는 P1과 P2 본 실행 게이트를 통과한 뒤 평가 전에만 올린다 (design.md 9절). 학습을 시작하지 않는다"
   [ -z "${!MELD_ENV_NAME+x}" ] || die "환경변수 ${MELD_ENV_NAME}가 있다. 학습 셸에서는 빼고 실행한다"
@@ -415,7 +529,97 @@ instance_ready() {  # instance_ready 설정파일...: 인스턴스 쪽 학습과
   container_image >/dev/null
   require_two_gpus
   check_dir_sha "$CACHE_REMOTE" logmel
-  export LOGMEL_CACHE_DIR=$CACHE_REMOTE PYTHONUNBUFFERED=1
+  export LOGMEL_CACHE_DIR=$CACHE_REMOTE HF_WEIGHTS_DIR=$HF_WEIGHTS_REMOTE PYTHONUNBUFFERED=1
+}
+
+e3_train_cache() {  # e3_train_cache (e3_inputs 뒤): 그 실험의 학습 캐시를 sha256 목록과 대조하고 위치 환경변수를 export한다
+  local dir=$INPUTS_DIR/$E3_TRAIN_PREFIX
+  check_dir_sha "$dir" "$E3_TRAIN_PREFIX"
+  export "$E3_TRAIN_ENV=$dir"
+}
+
+disk_free_mib() {  # disk_free_mib 폴더: 그 폴더가 든 파일 시스템의 남은 공간 (MiB)
+  df -Pk "$1" | awk 'NR == 2 { print int($4 / 1024) }'
+}
+
+used_mib() {  # used_mib 경로...: 있는 경로의 크기 합 (MiB, du)
+  local p k=0
+  for p in "$@"; do
+    [ -e "$p" ] || continue
+    k=$((k + $(du -sk "$p" | awk '{print $1}')))
+  done
+  printf '%s' "$((k / 1024))"
+}
+
+e3_disk_check() {  # e3_disk_check 실험 (e3_inputs 뒤): 그 실험이 끝까지 쓸 공간 어림을 출력하고, 남은 공간이 모자라면 die.
+  # 필요 = 실행 10개 x E3_RUN_MIB + 내보내기 5쌍 x E3_EXPORT_MIB + 평가 캐시 E3_EVAL_INPUT_MIB + 여유 하한 E3_MIN_FREE_MIB.
+  # 이 실험이 이미 쓴 공간(실행 폴더 <RUNS_FINAL_DIR>/<실험>, 내보내기 zip final_cv_<실험>_*.zip)은 뺀다 (이어 갈 때).
+  # 캐시와 가중치는 이미 올라와 있어 남은 공간에 반영되어 있다
+  local exp=$1 total used need free
+  total=$((10 * E3_RUN_MIB + 5 * E3_EXPORT_MIB + E3_EVAL_INPUT_MIB + E3_MIN_FREE_MIB))
+  used=$(used_mib "$RUNS_FINAL_DIR/$exp" "$EXPORT_DIR"/final_cv_"$exp"_*.zip)
+  need=$((total - used))
+  [ "$need" -ge "$E3_MIN_FREE_MIB" ] || need=$E3_MIN_FREE_MIB
+  free=$(disk_free_mib "$WS")
+  say "디스크 어림 ($exp): 실행 10개 x ${E3_RUN_MIB} MiB + 내보내기 5쌍 x ${E3_EXPORT_MIB} MiB + 평가 캐시 ${E3_EVAL_INPUT_MIB} MiB + 여유 하한 ${E3_MIN_FREE_MIB} MiB = ${total} MiB. 이 실험이 이미 쓴 공간 ${used} MiB. 더 필요한 공간 ${need} MiB, ${WS}의 남은 공간 ${free} MiB"
+  [ "$free" -ge "$need" ] || die "${WS}의 남은 공간 ${free} MiB가 ${exp}에 필요한 ${need} MiB보다 작다. 시작하지 않는다 (디스크가 더 큰 인스턴스를 쓰거나 다른 실험의 파일을 Mac으로 가져와 정리한 뒤 다시 돌린다)"
+}
+
+# ---------- 평가 산출물 내보내기 (evaluate.sh, scripts/e3/eval_e3.sh) ----------
+EVAL_EXPORT_PY=$(cat <<'PY'
+import hashlib, json, os, sys, zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+MANIFEST = "evaluation_export_manifest.json"
+eval_dir, zip_path, base, note = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+
+
+def sha256_file(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as fp:
+        for block in iter(lambda: fp.read(1 << 22), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+entries = []
+for name in sys.argv[5:]:
+    p = eval_dir / name
+    if not p.is_file():
+        sys.exit(f"{p}가 없다. 평가 산출물을 내보내지 않는다")
+    entries.append({"path": p.relative_to(base).as_posix(), "size": p.stat().st_size, "sha256": sha256_file(p)})
+if zip_path.exists():
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            old = json.loads(zf.read(MANIFEST).decode("utf-8")).get("files")
+    except (zipfile.BadZipFile, KeyError, ValueError, OSError) as e:
+        sys.exit(f"{zip_path}가 이미 있는데 읽을 수 없다 ({type(e).__name__}). 덮어쓰지 않는다")
+    if old != entries:
+        sys.exit(f"{zip_path}가 이미 있는데 지금 평가 파일과 내용이 다르다. 덮어쓰지 않는다. 사람이 확인한다")
+    print(f"{zip_path}가 이미 있고 지금 평가 파일과 같다")
+    sys.exit(0)
+stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+partial = zip_path.with_name(f".{zip_path.name}.{stamp}.{os.getpid()}.partial")
+manifest = {"format": "tone_emotion_v2_evaluation_export_v1", "created_at": datetime.now(timezone.utc).isoformat(),
+            "files": entries, "note": note}
+with zipfile.ZipFile(partial, "x", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+    for e in entries:
+        zf.write(base / e["path"], e["path"])
+    zf.writestr(MANIFEST, json.dumps(manifest, ensure_ascii=False, indent=1))
+if zip_path.exists():
+    sys.exit(f"{zip_path}가 쓰는 도중 생겼다. 덮어쓰지 않는다 ({partial}를 남겼다)")
+os.rename(partial, zip_path)
+print(f"내보냈다: {zip_path} (파일 {len(entries)}개, {zip_path.stat().st_size:,} bytes, sha256 {sha256_file(zip_path)})")
+PY
+)
+
+export_eval_files() {  # export_eval_files 폴더 zip이름 설명 파일 이름들: 폴더의 파일을 파일 목록 manifest(RUNS_DIR 기준 경로,
+  # 크기, sha256)와 함께 EXPORT_DIR/zip이름으로 묶는다. 이미 있는 zip은 manifest가 지금 파일과 같을 때만 그대로 두고 다르면
+  # 멈춘다 (덮어쓰지 않는다). use_uv 뒤에 부른다
+  local dir=$1 zip=$EXPORT_DIR/$2 note=$3
+  shift 3
+  uv run --frozen python -c "$EVAL_EXPORT_PY" "$dir" "$zip" "$RUNS_DIR" "$note" "$@"
 }
 
 # ---------- 작업 상태 파일과 프로세스 (launch.sh가 쓰고 status.sh, pull_exports.sh가 읽는다) ----------
@@ -444,8 +648,8 @@ job_field() {  # job_field 상태파일 키: 작업 상태 파일(한 줄에 키
 
 list_job_procs() {  # list_job_procs proc폴더: 학습, 평가, 작업 스크립트 프로세스를 "pid 명령" 줄로. proc 폴더가 없으면 2
   # 찾는 것 (명령의 인자 하나가 이것과 같거나 이것으로 끝난다): src.train, src.evaluate, run_pair.py, run_final_cv.py,
-  # scripts/remote/의 setup.sh, pilot.sh, final_cv.sh, evaluate.sh, scripts/e1/remote_e1.sh. ps가 없어도 되게
-  # <proc>/<pid>/cmdline을 읽는다
+  # eval_ravdess.py, scripts/remote/의 setup.sh, pilot.sh, final_cv.sh, evaluate.sh, scripts/e1/remote_e1.sh,
+  # scripts/e3/train_e3.sh, scripts/e3/eval_e3.sh. ps가 없어도 되게 <proc>/<pid>/cmdline을 읽는다
   local proc=$1 f pid a hit
   [ -d "$proc" ] || return 2
   for f in "$proc"/[0-9]*/cmdline; do
@@ -456,8 +660,9 @@ list_job_procs() {  # list_job_procs proc폴더: 학습, 평가, 작업 스크�
     hit=0
     while IFS= read -r -d '' a || [ -n "$a" ]; do
       case "$a" in
-        src.train|src.evaluate|*run_pair.py|*run_final_cv.py|*scripts/remote/setup.sh|*scripts/remote/pilot.sh|\
-*scripts/remote/final_cv.sh|*scripts/remote/evaluate.sh|*scripts/e1/remote_e1.sh) hit=1 ;;
+        src.train|src.evaluate|*run_pair.py|*run_final_cv.py|*eval_ravdess.py|*scripts/remote/setup.sh|\
+*scripts/remote/pilot.sh|*scripts/remote/final_cv.sh|*scripts/remote/evaluate.sh|*scripts/e1/remote_e1.sh|\
+*scripts/e3/train_e3.sh|*scripts/e3/eval_e3.sh) hit=1 ;;
       esac
     done 2>/dev/null < "$f"
     if [ "$hit" = 1 ]; then

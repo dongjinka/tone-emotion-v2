@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# 인스턴스 쪽 작업(pilot.sh, final_cv.sh p1, final_cv.sh p2, evaluate.sh, 추가 실험 scripts/e1/remote_e1.sh)을 이름이 정해진
-# tmux 세션에서 돌리고 작업 상태 파일을 남긴다.
+# 인스턴스 쪽 작업(pilot.sh, final_cv.sh p1, final_cv.sh p2, evaluate.sh, 추가 실험 scripts/e1/remote_e1.sh,
+# scripts/e3/train_e3.sh, scripts/e3/eval_e3.sh)을 이름이 정해진 tmux 세션에서 돌리고 작업 상태 파일을 남긴다.
 #
 # 어디서: 인스턴스의 그 작업을 돌릴 커밋 폴더 /workspace/repo_<12>/의 루트 (setup.sh 뒤). Mac에서 ssh 한 줄로 불러도 된다:
 #   ssh -p PORT root@HOST 'cd /workspace/repo_<12> && bash scripts/remote/launch.sh pilot'. ssh는 바로 끝나고 작업은 tmux에서
 #   돈다 (ssh가 끊겨도 작업은 계속 돈다). 상태는 Mac에서 scripts/remote/status.sh로 본다.
-# 사용법: bash scripts/remote/launch.sh <pilot|final_p1|final_p2|evaluate|e1>
+# 사용법: bash scripts/remote/launch.sh <pilot|final_p1|final_p2|evaluate|e1|e3_l|e3_w|e3_t|eval_e3_l|eval_e3_w|eval_e3_t>
 #   작업과 스크립트 (common.sh의 job_command): pilot은 pilot.sh, final_p1은 final_cv.sh p1, final_p2는 final_cv.sh p2,
 #   evaluate는 evaluate.sh. 순서는 pilot, final_p1, final_p2, (Mac에서 push_meld.sh), evaluate다 (design.md 10절).
-#   추가 실험 작업(common.sh의 EXTRA_JOBS): e1은 scripts/e1/remote_e1.sh (design.md 13.1, 세션 tone_e1). 같은 규칙으로 돈다.
+#   추가 실험 작업(common.sh의 EXTRA_JOBS): e1은 scripts/e1/remote_e1.sh (design.md 13.1, 세션 tone_e1). E3(design.md 14절)
+#   e3_l, e3_w, e3_t는 scripts/e3/train_e3.sh <실험> (세션 tone_<실험>), eval_e3_l, eval_e3_w, eval_e3_t는
+#   scripts/e3/eval_e3.sh <실험> (세션 tone_eval_<실험>). 같은 규칙으로 돈다.
 #   세션 이름은 tone_<작업> (tone_pilot, tone_final_p1, tone_final_p2, tone_evaluate). 다시 붙기: tmux attach -t tone_<작업>
 #   작업 스크립트의 출력은 지금처럼 /workspace/logs/<작업>_<UTC>.log와 단계 기록 <작업>_<UTC>_steps.tsv에도 남는다.
 # 시작하지 않는 경우 (상태 파일도 쓰지 않는다)
-#   작업 이름이 넷 가운데 하나가 아니다, 저장소 루트(/workspace/repo_<HEAD 12자리>)가 아니다, tmux가 없다,
-#   작업 세션(tone_pilot, tone_final_p1, tone_final_p2, tone_evaluate, tone_e1) 가운데 하나라도 이미 있다 (작업은 한 번에 하나만 돈다),
-#   학습, 평가, 작업 스크립트 프로세스가 돌고 있다 (src.train, src.evaluate, run_pair.py, run_final_cv.py,
-#   scripts/remote/의 setup.sh, pilot.sh, final_cv.sh, evaluate.sh, scripts/e1/remote_e1.sh. ps 없이 /proc를 읽는다).
+#   작업 이름이 위 가운데 하나가 아니다, 저장소 루트(/workspace/repo_<HEAD 12자리>)가 아니다, tmux가 없다,
+#   작업 세션(tone_<작업>) 가운데 하나라도 이미 있다 (작업은 한 번에 하나만 돈다),
+#   학습, 평가, 작업 스크립트 프로세스가 돌고 있다 (src.train, src.evaluate, run_pair.py, run_final_cv.py, eval_ravdess.py,
+#   scripts/remote/의 setup.sh, pilot.sh, final_cv.sh, evaluate.sh, scripts/e1/remote_e1.sh, scripts/e3/train_e3.sh,
+#   scripts/e3/eval_e3.sh. ps 없이 /proc를 읽는다).
 # 작업 상태 파일 /workspace/logs/job_<작업>_<UTC>.json (형식 tone_emotion_remote_job_v1, 한 줄에 키 하나)
 #   시작할 때 새 파일로 쓴다: job, script(스크립트와 인자), commit(HEAD), repo, tmux_session, state_file,
 #   status "running", started_at.

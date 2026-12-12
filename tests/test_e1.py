@@ -409,6 +409,8 @@ def e1_code_lines():
 
 def test_common_values_and_job_command_for_e1():
     v = RS.common_values("EXTRA_JOBS", "E1_CONFIG", "E1_RUN_GROUP", "E1_GATE", "JOBS")
+    assert v["EXTRA_JOBS"].split()[0] == "e1"  # E3 작업은 tests/test_e3_remote.py
+    v["EXTRA_JOBS"] = "e1"
     assert v == {"EXTRA_JOBS": "e1", "E1_CONFIG": "configs/e1_p1.yaml", "E1_RUN_GROUP": "e1_p1",
                  "E1_GATE": "/workspace/logs/e1_p1_gate.json", "JOBS": "pilot final_p1 final_p2 evaluate"}
     r = RS.bash_common('job_command e1 && printf "%s\\n" "${JOB_CMD[*]}"')

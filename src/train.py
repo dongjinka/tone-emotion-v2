@@ -76,6 +76,7 @@ peak VRAM은 epoch마다 torch.cuda.max_memory_allocated와 max_memory_reserved�
 import argparse
 import csv
 import hashlib
+import importlib.metadata
 import io
 import itertools
 import json
@@ -213,6 +214,16 @@ def _level_ok(cfg):
         return False
 
 
+def _level_none(cfg):
+    return ((cfg.get("normalization") or {}).get("level", "none")) == "none"
+
+
+def _ast_checks(cfg):
+    """input.kind ast_fbank(E3-T)의 입력과 모델 항목 (src.models_ast.train_config_checks)."""
+    from src.models_ast import train_config_checks
+    return train_config_checks(cfg)
+
+
 def _waveform_ok(cfg):
     """input.kind waveform(E3-W)이면 백본 wavlm_base_plus, input.pad_value 0, RAVDESS 캐시 위치, CNN 고정, 시간 마스크
     stream, 고정 HF 설정 값이 있다. 백본 wavlm_base_plus는 waveform 입력만 받는다."""
@@ -230,16 +241,20 @@ def check_train_config(cfg):
     lo, op, sc, tr, rt, rn = cfg["loss"], cfg["optimizer"], cfg["scheduler"], cfg["training"], cfg["runtime"], cfg["runs"]
     md, sp, dg = cfg["model"], cfg["sampler"], cfg.get("diagnostics") or {}
     inp = cfg.get("input") or {}
-    wave = input_kind(cfg) == "waveform"  # E3-W (design.md 14.3절): channel_mode, pool_time_stride, SpecAugment 없음
+    kind = input_kind(cfg)
+    wave = kind == "waveform"  # E3-W (design.md 14.3절): channel_mode, pool_time_stride, SpecAugment 없음
+    ast = kind == "ast_fbank"  # E3-T (design.md 14.4절): channel_mode, masked_mean 풀링 없음. SpecAugment는 v2 값
     streams = [md.get("projection_init_stream"), rt.get("seed_stream"),
                md.get("time_mask_stream") if wave else (cfg.get("augment") or {}).get("rng_stream"),
                dg.get("val_batches_stream"), sp.get("rng_stream")]
     checks = [
-        ("input.kind는 logmel 또는 waveform", input_kind(cfg) in ("logmel", "waveform")),
+        ("input.kind는 logmel, waveform, ast_fbank 가운데 하나", kind in ("logmel", "waveform", "ast_fbank")),
         ("input.kind waveform과 백본 wavlm_base_plus는 함께 쓰고 그 값이 규칙에 맞다", _waveform_ok(cfg)),
-        (f"input.channel_mode는 {CHANNEL_MODES} 가운데 하나", wave or inp.get("channel_mode") in CHANNEL_MODES),
-        ("model.pooling은 masked_mean, pool_time_stride는 1 이상의 정수",
-         md.get("pooling") == "masked_mean" and (wave or _is_int(md.get("pool_time_stride"), 1))),
+        ("input.kind ast_fbank와 백본 ast_audioset은 함께 쓴다", ast == (md.get("backbone") == "ast_audioset")),
+        (f"input.channel_mode는 {CHANNEL_MODES} 가운데 하나", wave or ast or inp.get("channel_mode") in CHANNEL_MODES),
+        ("model.pooling은 masked_mean, pool_time_stride는 1 이상의 정수 (ast_fbank 입력은 아래 AST 항목)",
+         ast or (md.get("pooling") == "masked_mean" and (wave or _is_int(md.get("pool_time_stride"), 1)))),
+        *(_ast_checks(cfg) if ast else []),
         ("loss.target은 soft (A와 B 모두 soft target CE)", lo.get("target") == "soft"),
         ("loss.sac_labels는 voice_vote (SAC의 감정은 VoiceVote 다수결)", lo.get("sac_labels") == "voice_vote"),
         ("loss.sac_float32는 true (SAC 구현은 float32 계산만 지원한다)", lo.get("sac_float32") is True),
@@ -249,6 +264,7 @@ def check_train_config(cfg):
          _augment_ok(cfg)),
         ("normalization.level은 none(기본) 또는 utterance_mean이고 utterance_mean이면 level_floor_atol이 0 이상 "
          "(src.level_norm.level_settings)", _level_ok(cfg)),
+        ("normalization.level utterance_mean은 input.kind logmel에서만 쓴다", kind == "logmel" or _level_none(cfg)),
         ("optimizer.name은 AdamW", op.get("name") == "AdamW"),
         ("optimizer.lr_backbone, lr_heads는 0보다 큰 값",
          _is_pos_real(op.get("lr_backbone")) and _is_pos_real(op.get("lr_heads"))),
@@ -424,13 +440,41 @@ def resolve_commit(device, smoke, runs_dir):
     raise RunError(f"코드 커밋을 알 수 없다. git 저장소에서 실행하거나 환경변수 {COMMIT_ENV}에 커밋 해시를 넣는다")
 
 
+# 실행 기록에 남기고 대조하는 패키지 (check_pair, scripts/run_final_cv.py). LATE_PACKAGE_KEYS는 E3(2026-12-13)부터 기록한다.
+# 그 전 기록(v2, E1)에는 키가 없으므로 대조하는 기록 가운데 하나라도 키가 있을 때만 본다 (compared_package_keys)
+PACKAGE_KEYS = ("python", "torch", "torchvision", "numpy", "cuda", "cudnn", "transformers", "safetensors")
+LATE_PACKAGE_KEYS = ("transformers", "safetensors")
+
+
+def _dist_version(name):
+    """설치된 배포판 버전 (import하지 않는다). 없으면 None."""
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+# 이 모듈을 import할 때 한 번 읽는다 (학습 도중에는 패키지 메타 파일을 열지 않는다. 프로세스 안에서 버전은 바뀌지 않는다)
+_LATE_VERSIONS = {k: _dist_version(k) for k in LATE_PACKAGE_KEYS}
+
+
 def package_info():
     try:
         cudnn = torch.backends.cudnn.version()
     except Exception:  # noqa: BLE001  cuDNN이 없는 빌드
         cudnn = None
     return {"python": platform.python_version(), "torch": torch.__version__, "torchvision": torchvision.__version__,
-            "numpy": np.__version__, "cuda": torch.version.cuda, "cudnn": cudnn, "platform": platform.platform()}
+            "numpy": np.__version__, "cuda": torch.version.cuda, "cudnn": cudnn,
+            **_LATE_VERSIONS,
+            "platform": platform.platform()}
+
+
+def compared_package_keys(records):
+    """대조할 패키지 키. records: 기록된 packages dict 목록. LATE_PACKAGE_KEYS는 그 가운데 하나라도 키가 있을 때만 넣는다
+    (키가 없는 이전 기록끼리나 그 기록과 지금 환경을 대조할 때 빼서 v2와 E1 기록의 대조 결과가 바뀌지 않게 한다. 키가 있는
+    기록과 없는 기록이 섞이면 넣는다: 값이 달라 어긋남으로 센다)."""
+    return tuple(k for k in PACKAGE_KEYS
+                 if k not in LATE_PACKAGE_KEYS or any(k in (r or {}) for r in records))
 
 
 def device_info(device):
@@ -456,15 +500,20 @@ def pretrained_weights_record():
 
 
 def backbone_weights_record(cfg):
-    """사전학습 가중치 기록. resnet18은 torch hub 캐시(pretrained_weights_record), wavlm_base_plus는 고정 파일 대조
-    (src.models_wavlm.weights_record, E3-W). 파일이 없거나 다르면 RunError."""
-    if cfg["model"]["backbone"] != "wavlm_base_plus":
+    """사전학습 가중치 기록. resnet18은 torch hub 캐시(pretrained_weights_record), wavlm_base_plus와 ast_audioset은 고정
+    파일 대조 (src.models_wavlm.weights_record, E3-W. src.models_ast.weights_record, E3-T). 파일이 없거나 다르면 RunError."""
+    backbone = cfg["model"]["backbone"]
+    if backbone == "wavlm_base_plus":
+        from src.models_wavlm import weights_record
+    elif backbone == "ast_audioset":
+        from src.models_ast import weights_record
+    else:
         return pretrained_weights_record()
-    from src.models_wavlm import weights_record
     try:
         return weights_record()
     except WeightsError as e:
-        raise RunError(f"WavLM 사전학습 가중치를 확인하지 못했다: {e}") from e
+        name = "WavLM" if backbone == "wavlm_base_plus" else "AST"
+        raise RunError(f"{name} 사전학습 가중치를 확인하지 못했다: {e}") from e
 
 
 # ---------- 결정성 ----------
@@ -564,7 +613,8 @@ class Data:
         if cfg["training"]["epochs"] > self.plan.epochs:
             raise RunError(f"batch plan의 epoch {self.plan.epochs}개가 training.epochs {cfg['training']['epochs']}보다 적다")
         cdir = Path(src.cache_dir) if src.cache_dir is not None else cache_dir(cfg)
-        if input_kind(cfg) == "waveform":  # E3-W: 파형 캐시, 정규화 통계 없음. 시험용 캐시는 smoke에서만 받는다
+        kind = input_kind(cfg)
+        if kind == "waveform":  # E3-W: 파형 캐시, 정규화 통계 없음. 시험용 캐시는 smoke에서만 받는다
             from src.input_waveform import CremaWaveDataset, WaveCache
             self.cache = _load(f"파형 캐시 ({cdir})", WaveCache, cdir, cfg, self.manifest.sha256, True)
             self.stats_path = self.stats_file_sha256 = self.stats = None
@@ -572,6 +622,18 @@ class Data:
                                   None, self.soft, partial_cache_ok, also=(ValueError,))
             self.val_ds = _load("val Dataset", CremaWaveDataset, cfg, self.fold, "val", self.manifest, self.cache,
                                 None, self.soft, partial_cache_ok, also=(ValueError,))
+        elif kind == "ast_fbank":  # E3-T: AST fbank 캐시, fold 통계 대신 AudioSet 고정 정규화 (src/input_ast.py)
+            from src import input_ast as IA
+            self.cache = _load(f"AST fbank 캐시 ({cdir})", IA.AstFbankCache, cdir, cfg, self.manifest.sha256, True)
+            if self.cache.partial and not partial_cache_ok:
+                # 캐시 일부를 드러내는 fold 통계가 없으므로 시험용 캐시(selection.partial)는 여기서 막는다 (smoke만)
+                raise RunError(f"{cdir}는 시험용 부분 캐시(selection.partial)다. smoke에만 쓴다")
+            self.stats_path, self.stats_file_sha256 = None, None
+            self.stats = _load("AST 고정 정규화", IA.fixed_norm, cfg, fold_id, self.cache)
+            self.train_ds = _load("train Dataset", IA.CremaAstDataset, cfg, self.fold, "train", self.manifest,
+                                  self.cache, self.stats, None, False, self.soft, also=(ValueError,))
+            self.val_ds = _load("val Dataset", IA.CremaAstDataset, cfg, self.fold, "val", self.manifest, self.cache,
+                                self.stats, None, False, self.soft, also=(ValueError,))
         else:
             self.cache = _load(f"log-mel 캐시 ({cdir})", LogMelCache, cdir, cfg, self.manifest.sha256, True)
             self.stats_path = Path(src.stats_path) if src.stats_path is not None \
@@ -588,7 +650,8 @@ class Data:
         held = self.manifest.held_out & (set(self.train_ds.clip_ids) | set(self.val_ds.clip_ids))
         if held:  # E1 평가 문장 clip은 학습과 선택에 들어가지 않는다 (Manifest.clips_of가 이미 뺀다. 여기서 한 번 더 본다)
             raise RunError(f"E1 평가 문장 clip {len(held)}개가 train이나 val Dataset에 있다. 학습을 시작하지 않는다")
-        if self.stats is not None and self.stats.clip_list_sha256 != self.train_clip_list_sha256:
+        # 파형(E3-W)은 통계가 없고 AST(E3-T)는 clip 목록이 없는 고정 상수다
+        if kind == "logmel" and self.stats.clip_list_sha256 != self.train_clip_list_sha256:
             raise RunError(f"fold {fold_id} 통계의 clip 목록 sha256이 이 fold의 train clip 목록과 다르다")
         self.sampler = _load("batch plan과 train Dataset", PlanBatchSampler, self.plan, self.train_ds, 0)
         # val 진단용 고정 batch (design.md 7절). 만들 수 없으면 None과 이유를 남기고 학습은 이어 간다
@@ -1473,7 +1536,7 @@ def check_pair(run_dir_a, run_dir_b):
     for name, m in (("A", a), ("B", b)):
         if any(s["code"].get("dirty") for s in m["sessions"]):
             out.append(f"dirty: {name} 실행에 커밋되지 않은 변경이 있어 코드가 같은지 확인할 수 없다")
-    keys = ("python", "torch", "torchvision", "numpy", "cuda", "cudnn")
+    keys = compared_package_keys([s["packages"] for s in a["sessions"] + b["sessions"]])
     pa = [{k: s["packages"].get(k) for k in keys} for s in a["sessions"]]
     pb = [{k: s["packages"].get(k) for k in keys} for s in b["sessions"]]
     if any(x != pa[0] for x in pa + pb):

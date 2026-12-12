@@ -74,7 +74,6 @@ from src.config import (cache_dir, input_kind, json_bytes, repo_path, set_cpu_th
 from src.dataset import load_folds, load_manifest  # noqa: E402
 from src.eval_stats import (POOLED_METRICS, boot_confusion, bootstrap_indices, cluster_confusion, cm_metrics,  # noqa: E402
                             paired, resample_counts)
-from src.meld import MeldLogMelDataset  # noqa: E402
 
 RAVDESS_FORMAT = "tone_emotion_ravdess_eval_v1"
 SUBSETS = ("ravdess", "ravdess_strong")
@@ -128,12 +127,19 @@ class RavdessData:
             self.manifest = load_manifest(cfg, src.manifest_path, src.verify_meta)
             self.folds = {f.fold_id: f for f in load_folds(cfg, self.manifest, src.folds_dir, src.verify_meta)}
             cdir = Path(src.cache_dir) if src.cache_dir is not None else cache_dir(cfg)
-            if input_kind(cfg) == "waveform":  # E3-W: 파형 캐시 (RAVDESS도), 정규화 통계 없음 (fold마다 None)
+            kind = input_kind(cfg)
+            if kind == "waveform":  # E3-W: 파형 캐시 (RAVDESS도), 정규화 통계 없음 (fold마다 None)
                 from src.input_waveform import WaveCache, ravdess_wave_cache_dir
                 cache_cls, default_rdir = WaveCache, ravdess_wave_cache_dir(cfg)
                 self.cache = WaveCache(cdir, cfg, self.manifest.sha256, verify_data=True)
                 self.stats_path = self.stats_file_sha256 = None
                 self.stats = {f: None for f in self.folds}
+            elif kind == "ast_fbank":  # E3-T: AST fbank 캐시 (RAVDESS도, 시험용 캐시 거부), AudioSet 고정 정규화
+                from src import input_ast as IA
+                cache_cls, default_rdir = IA.open_eval_cache, IA.ravdess_cache_dir(cfg)
+                self.cache = IA.open_eval_cache(cdir, cfg, self.manifest.sha256)
+                self.stats_path = self.stats_file_sha256 = None
+                self.stats = IA.fold_norms(cfg, self.folds, self.cache)
             else:
                 cache_cls, default_rdir = LogMelCache, BL.ravdess_cache_dir()
                 self.cache = LogMelCache(cdir, cfg, self.manifest.sha256, verify_data=True)
@@ -158,7 +164,8 @@ class RavdessData:
 # ---------- 코드 대조 ----------
 def code_state(runs_dir, train_commits, cache_meta, inference_code=None, feature_code=None):
     """지금 코드의 커밋과 dirty, 학습 커밋과의 함수 단위 대조. changed가 None이면 git으로 확인하지 못했다.
-    inference_code와 feature_code가 None이면 log-mel 입력의 INFERENCE_CODE와 BC.FEATURE_CODE다."""
+    inference_code와 feature_code가 None이면 log-mel 입력의 INFERENCE_CODE와 BC.FEATURE_CODE다 (E3-W는 WAVE_INFERENCE_CODE와
+    build_wave_cache.FEATURE_CODE, E3-T는 INFERENCE_CODE에 src/input_ast.py의 INFERENCE_CODE를 더한 것과 그 FEATURE_CODE)."""
     inference_code = inference_code or INFERENCE_CODE
     feature_code = feature_code or BC.FEATURE_CODE
     code = T.resolve_commit(torch.device("cpu"), True, runs_dir)
@@ -294,6 +301,10 @@ def run(cfg_path, group_dir, device_name, sources=None, smoke=False):
     if input_kind(cfg) == "waveform":  # E3-W: 파형 입력의 추론 함수와 파형 캐시를 만든 함수로 대조한다
         import build_wave_cache as BW
         code = code_state(group_dir.parent, train_commits, data.rcache.meta, WAVE_INFERENCE_CODE, BW.FEATURE_CODE)
+    elif input_kind(cfg) == "ast_fbank":  # E3-T: AST 입력과 모델 함수, AST 캐시를 만든 함수도 대조한다
+        from src.input_ast import FEATURE_CODE as AST_FEATURE_CODE, INFERENCE_CODE as AST_INFERENCE_CODE
+        code = code_state(group_dir.parent, train_commits, data.rcache.meta, {**INFERENCE_CODE, **AST_INFERENCE_CODE},
+                          AST_FEATURE_CODE)
     else:
         code = code_state(group_dir.parent, train_commits, data.rcache.meta)
     changed = (code["changed_inference_code"] or []) + [f"캐시 {x}" for x in code["changed_feature_code"] or []]
@@ -332,11 +343,7 @@ def run(cfg_path, group_dir, device_name, sources=None, smoke=False):
             raise E.EvalError(f"{name}: best.pt를 모델에 싣지 못했다 ({type(e).__name__}: {e})") from e
         del best
         try:
-            if data.stats[f] is None:  # 파형 입력 (E3-W)
-                from src.input_waveform import MeldWaveDataset
-                ds = MeldWaveDataset(cfg, rl, data.rcache)
-            else:
-                ds = MeldLogMelDataset(cfg, rl, data.rcache, data.stats[f], f)
+            ds = E.list_eval_dataset(cfg, rl, data.rcache, data.stats[f], f)
         except E.INPUT_ERRORS as e:
             raise E.EvalError(f"{name}: RAVDESS Dataset을 만들 수 없다 ({type(e).__name__}: {e})") from e
         t0 = time.perf_counter()

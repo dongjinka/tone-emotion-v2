@@ -939,3 +939,15 @@ def test_failure_cases(world, evaluated):
 def test_metrics_requires_finished_predictions(world, tmp_path):
     runs = fresh_runs(world, tmp_path)
     assert run_eval(world, runs, "metrics") == E.EXIT_REFUSED
+
+
+def test_package_differences_skip_late_keys_missing_from_all_records():
+    """transformers, safetensors(E3부터 기록)는 기록 가운데 하나라도 키가 있을 때만 비교한다 (v2 기록의 평가 결과가 같다)."""
+    pk = {"python": "3.12.14", "torch": "2.15.0"}
+    late = {"transformers": "5.27.1", "safetensors": "0.8.0"}
+    assert E.package_differences({**pk, **late}, [pk, pk]) == {}
+    assert E.package_differences({**pk, **late}, [{**pk, **late}]) == {}
+    assert E.package_differences({**pk, **late}, [{**pk, **late, "transformers": "5.0.0"}]) == {
+        "transformers": {"current": "5.27.1", "recorded": ["5.0.0"]}}
+    assert set(E.package_differences({**pk, **late}, [pk, {**pk, **late}])) == set(late)  # 섞이면 본다
+    assert set(E.package_differences({**pk, **late}, [])) == {*pk, *late}  # 기록이 없으면 모두 다르다 (기존 규칙)

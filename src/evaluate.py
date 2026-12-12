@@ -229,9 +229,12 @@ def commit_problems(current, training_commits, prediction_commit=None, after_pre
 
 
 def package_differences(current, recorded):
-    """지금 패키지 dict와 기록된 패키지 dict 목록 -> {키: {"current": 값, "recorded": [값]}} (다른 키만)."""
+    """지금 패키지 dict와 기록된 패키지 dict 목록 -> {키: {"current": 값, "recorded": [값]}} (다른 키만).
+    E3부터 기록한 키(src.train.LATE_PACKAGE_KEYS)는 기록 가운데 하나라도 그 키가 있을 때만 본다 (v2와 E1 기록과 같은 결과)."""
     out = {}
     for k, v in sorted((current or {}).items()):
+        if k in T.LATE_PACKAGE_KEYS and recorded and not any(k in (r or {}) for r in recorded):
+            continue
         vals = sorted({json.dumps((r or {}).get(k)) for r in recorded}) if recorded else [json.dumps(None)]
         if vals != [json.dumps(v)]:
             out[k] = {"current": v, "recorded": [json.loads(x) for x in vals]}
@@ -255,12 +258,19 @@ class EvalData:
             self.manifest = load_manifest(cfg, src.manifest_path, src.verify_meta)
             self.folds = {f.fold_id: f for f in load_folds(cfg, self.manifest, src.folds_dir, src.verify_meta)}
             cdir = Path(src.cache_dir) if src.cache_dir is not None else cache_dir(cfg)
-            if input_kind(cfg) == "waveform":  # E3-W: 파형 캐시 (MELD도), 정규화 통계 없음 (fold마다 None)
+            kind = input_kind(cfg)
+            if kind == "waveform":  # E3-W: 파형 캐시 (MELD도), 정규화 통계 없음 (fold마다 None)
                 from src.input_waveform import WaveCache
                 cache_cls = WaveCache
                 self.cache = WaveCache(cdir, cfg, self.manifest.sha256, verify_data=True)
                 self.stats_path = self.stats_file_sha256 = None
                 self.stats = {f: None for f in self.folds}
+            elif kind == "ast_fbank":  # E3-T: AST fbank 캐시 (MELD도, 시험용 캐시 거부), AudioSet 고정 정규화
+                from src import input_ast as IA
+                cache_cls = IA.open_eval_cache
+                self.cache = IA.open_eval_cache(cdir, cfg, self.manifest.sha256)
+                self.stats_path = self.stats_file_sha256 = None
+                self.stats = IA.fold_norms(cfg, self.folds, self.cache)
             else:
                 cache_cls = LogMelCache
                 self.cache = LogMelCache(cdir, cfg, self.manifest.sha256, verify_data=True)
@@ -277,6 +287,30 @@ class EvalData:
         if self.meld_cache.feature_config_sha256 != self.cache.feature_config_sha256:
             raise EvalError("MELD 캐시와 CREMA-D 캐시의 전처리 설정 해시가 다르다")
         self.meld_n_truncated = sum(1 for r in self.meld_cache.rows if r.truncated)
+
+
+def crema_eval_dataset(cfg, fold, manifest, cache, stats):
+    """CREMA-D test 역할 Dataset. input.kind에 따라 log-mel, 파형(E3-W, 통계 없음), AST fbank(E3-T)의 것이다."""
+    kind = input_kind(cfg)
+    if kind == "waveform":
+        from src.input_waveform import CremaWaveDataset
+        return CremaWaveDataset(cfg, fold, "test", manifest, cache)
+    if kind == "ast_fbank":
+        from src.input_ast import CremaAstDataset
+        return CremaAstDataset(cfg, fold, "test", manifest, cache, stats)
+    return CremaLogMelDataset(cfg, fold, "test", manifest, cache, stats)
+
+
+def list_eval_dataset(cfg, eval_list, cache, stats, fold_id):
+    """MELD 형식 평가 목록(MELD test, RAVDESS)의 Dataset. input.kind에 따라 고른다 (crema_eval_dataset과 같은 규칙)."""
+    kind = input_kind(cfg)
+    if kind == "waveform":
+        from src.input_waveform import MeldWaveDataset
+        return MeldWaveDataset(cfg, eval_list, cache)
+    if kind == "ast_fbank":
+        from src.input_ast import MeldAstDataset
+        return MeldAstDataset(cfg, eval_list, cache, stats, fold_id)
+    return MeldLogMelDataset(cfg, eval_list, cache, stats, fold_id)
 
 
 def _first_argmax_epoch(val_rows, metric):
@@ -453,13 +487,8 @@ def predict(cfg_path, group_dir, device_name, num_workers=None, sources=None, re
         del best
         fold, stats = data.folds[f], data.stats[f]
         try:
-            if stats is None:  # 파형 입력 (E3-W)
-                from src.input_waveform import CremaWaveDataset, MeldWaveDataset
-                test_ds = CremaWaveDataset(cfg, fold, "test", data.manifest, data.cache)
-                meld_ds = MeldWaveDataset(cfg, data.meld, data.meld_cache)
-            else:
-                test_ds = CremaLogMelDataset(cfg, fold, "test", data.manifest, data.cache, stats)
-                meld_ds = MeldLogMelDataset(cfg, data.meld, data.meld_cache, stats, f)
+            test_ds = crema_eval_dataset(cfg, fold, data.manifest, data.cache, stats)
+            meld_ds = list_eval_dataset(cfg, data.meld, data.meld_cache, stats, f)
         except INPUT_ERRORS as e:
             raise EvalError(f"{r['name']}: Dataset을 만들 수 없다 ({type(e).__name__}: {e})") from e
         logits, ids = infer(net, test_ds, device, bs, nw)

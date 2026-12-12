@@ -14,10 +14,10 @@
 #      없으면 rsync --ignore-existing으로 가져와 로컬 sha256을 인스턴스 값과 대조한다. 다르면 멈춘다 (파일은 그대로 둔다).
 #   3. 대조를 통과한 파일은 <로컬 폴더>/pulled_exports.sha256(sha256sum 형식)에 한 줄씩 덧붙인다 (이미 있는 줄은 다시 쓰지
 #      않는다). 확인: cd <로컬 폴더> && shasum -a 256 -c pulled_exports.sha256
-# --watch 초: 그 간격으로 되풀이한다. 본 실행 작업(final_p1, final_p2)의 최신 상태 파일(launch.sh가 쓴
-#   job_final_<조건>_<UTC>.json) 가운데 running이 없고, 게이트 파일(/workspace/logs/final_<조건>_gate.json)이 있거나 상태가
-#   finished(또는 launch_failed)인 것이 하나라도 있으면 한 번 더 가져오고 끝낸다. 그래서 본 실행 작업을 시작한 뒤에 돌린다
-#   (final_p1이 끝나면 끝난다. final_p2를 시작한 뒤 다시 돌린다).
+# --watch 초: 그 간격으로 되풀이한다. 본 실행 작업(final_p1, final_p2와 E3 학습 e3_l, e3_w, e3_t)의 최신 상태 파일
+#   (launch.sh가 쓴 job_<작업>_<UTC>.json) 가운데 running이 없고, 게이트 파일(/workspace/logs/<작업>_gate.json)이 있거나
+#   상태가 finished(또는 launch_failed)인 것이 하나라도 있으면 한 번 더 가져오고 끝낸다. 그래서 본 실행 작업을 시작한 뒤에
+#   돌린다 (final_p1이 끝나면 끝난다. final_p2를 시작한 뒤 다시 돌린다. E3도 실험마다 같다).
 #   ssh나 rsync가 실패한 주기는 알리고 다음 주기에 다시 시도한다 (멈추지 않는다). 끝내려면 Ctrl-C.
 # ssh: 묻지 않고 실패하는 옵션과 시간 상한을 붙인다 (common.sh의 SSH_POLL_OPTS).
 # 종료 코드
@@ -111,10 +111,10 @@ pull_zip() {  # pull_zip sha256 크기 이름: 0 가져왔거나 같은 파일�
   N_NEW=$((N_NEW + 1))
 }
 
-final_groups() {  # 본 실행 run group (작업 이름과 같다): final_p1 final_p2
+final_groups() {  # 본 실행 run group (작업 이름과 같다): final_p1 final_p2와 E3 학습 e3_l e3_w e3_t
   local c out=""
   for c in $CONDITIONS; do out="$out $(final_run_group "$c")"; done
-  printf '%s' "${out# }"
+  printf '%s' "${out# } $E3_EXPERIMENTS"
 }
 
 pull_once() {  # 한 주기: 0 끝까지 했다, 75 ssh나 rsync 실패. FINAL_RUNNING, FINAL_DONE, FINAL_DESC를 남긴다
