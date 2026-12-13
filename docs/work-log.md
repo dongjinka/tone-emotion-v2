@@ -19,3 +19,10 @@
 - E3 실행: vast.ai 인스턴스 65511058(Nevada, RTX 3090 2개, 디스크 80 GB, $0.403/h). 커밋 `1c0ac9b`로 setup(약 7분)과 E3-L 5쌍을 돌려 10회 complete, 게이트 `e3_l_gate.json`.
 - E3-W 첫 시도(같은 커밋)는 fold 0 쌍의 A와 B가 첫 step 전에 종료 코드 1로 끝났다. 원인은 transformers의 Hub 커널 기본 사용이며 오프라인이라 커널을 받지 못했다 (design.md 14.6). 학습 step은 없었다. 사용자 승인으로 로더에 `use_kernels=False`를 넣었고(`54b6492`), 실패한 실행 폴더는 지우지 않고 인스턴스에서 `/workspace/runs/e3_w_failed_kernels`로 이름을 바꿔 보존했다. E3-W와 E3-T는 새 커밋으로 fold 0부터 돌리고, E3-L은 원래 커밋 폴더에서 평가한다.
 - 학습 곡선 보기: Mac에서 1분마다 실행별 `train_log.csv`를 받아 TensorBoard로 띄웠다. 저장소 밖 임시 폴더이며 보기만 하고 판정과 선택에 쓰지 않는다.
+- E3-W 재실행(`3c91a3a`, 20:59~22:30 UTC)과 E3-T(22:30~02:16 UTC) 모두 10회 complete, 게이트 `e3_w_gate.json`, `e3_t_gate.json`. step 시간은 E3-W 약 0.22초, E3-T 약 0.59초, GPU 메모리는 약 11.6 GB, 18.0 GB였다.
+- 평가 캐시 업로드: E3-T용 MELD fbank(306 MB)가 ssh 연결 끊김으로 세 번 실패해 이어받기(`rsync --partial`)로 올렸고 양쪽 sha256을 대조했다.
+- E3-L 평가: CREMA-D 예측과 지표는 `eval_e3.sh`로 끝났지만 RAVDESS 단계가 출처 검사에서 멈췄다. RAVDESS log-mel 캐시(E2 때 만든 것)의 `src/config.py:feature_config` 소스 해시가 학습 커밋과 달랐다. E3-T 병합이 이 함수에 AST 분기를 더했기 때문이며 log-mel 입력에서 돌려주는 값은 같다. 사용자 승인으로 Mac에서 현재 코드로 캐시를 새 폴더(`outputs/cache/ravdess_logmel_3c91a3a`)에 다시 만들었다. `logmel.npy`와 `index.csv`가 예전 캐시와 바이트 단위로 같고 `meta.json`의 함수 해시만 다르며, 그 해시는 학습 커밋 `1c0ac9b`와 같다. 인스턴스의 `/workspace/inputs/ravdess_logmel_3c91a3a`에 놓고 세 파일의 sha256을 대조한 뒤, `repo_1c0ac9ba5cd4`에서 `scripts/eval_ravdess.py`를 `eval_e3.sh` 밖에서 직접 돌렸다(로그 `/workspace/logs/eval_ravdess_e3_l_manual.log`, 내보내기 zip 없음).
+- 크레딧 소진: 체크포인트 회수 방식을 묻는 동안 크레딧이 $0이 되어 인스턴스가 약 3시간 반 정지됐다(디스크는 유지). 사용자가 충전한 뒤 08:09 UTC에 재시작했다. 이 사이 학습이나 평가가 끊긴 실행은 없다. 앞으로는 비용이 나가는 동안 답을 기다리며 작업을 세우지 않는다.
+- E3-T 평가(`eval_e3.sh e3_t`)와 E3-W 평가는 종료 코드 0. 결과는 results.md 10절.
+- 회수: `fetch_results.sh`로 `/workspace/{runs,export,logs}`를 `../vast_backups/e3_65511058_20261213_full/`에 받았다. 파일 403개(36 GB, 체크포인트와 export zip 포함), sha256 목록이 인스턴스와 같다. 먼저 받아 둔 체크포인트 없는 부분 사본은 전체 사본과 파일 단위로 같음을 확인하고 지웠다.
+- 인스턴스 65511058은 회수 대조 뒤 09:18 UTC에 삭제했고 `vastai show instances`로 인스턴스 0개를 확인했다. E3 전체 비용은 약 $5.8(남은 크레딧 $4.31).
